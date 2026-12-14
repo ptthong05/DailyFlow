@@ -1,0 +1,59 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { env } from './config/env.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import { adminActivityNotifier } from './middleware/adminActivityNotifier.js';
+import authRoutes from './routes/auth.routes.js';
+import scheduleRoutes from './routes/schedule.routes.js';
+import categoryRoutes from './routes/category.routes.js';
+import notificationRoutes from './routes/notification.routes.js';
+import integrationRoutes from './routes/integration.routes.js';
+import statsSettingsRoutes from './routes/statsSettings.routes.js';
+import extensionsRoutes from './routes/extensions.routes.js';
+import adminRoutes from './routes/admin.routes.js';
+
+export function createApp() {
+  const app = express();
+
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: env.frontendUrl === '*' ? true : [env.frontendUrl, 'http://localhost:5173', 'http://localhost:4173'],
+      credentials: true,
+    })
+  );
+  app.use(express.json({ limit: '1mb' }));
+
+  // NFR-SEC-10: Rate limiting
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Vượt giới hạn yêu cầu. Vui lòng thử lại sau ít phút.' },
+  });
+  app.use('/api', apiLimiter);
+  app.use('/api', adminActivityNotifier);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'dailyflow-backend', timestamp: new Date().toISOString() });
+  });
+
+  app.use('/api', authRoutes);
+  app.use('/api', scheduleRoutes);
+  app.use('/api', categoryRoutes);
+  app.use('/api', notificationRoutes);
+  app.use('/api', integrationRoutes);
+  app.use('/api', statsSettingsRoutes);
+  app.use('/api', extensionsRoutes);
+  app.use('/api', adminRoutes);
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'Endpoint không tồn tại.' });
+  });
+
+  app.use(errorHandler);
+  return app;
+}

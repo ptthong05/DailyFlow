@@ -1,0 +1,58 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.df-lavender-bg {
+  background: radial-gradient(circle at 10% 10%, rgba(139, 92, 246, 0.14) 0%, transparent 40%),
+              radial-gradient(circle at 90% 85%, rgba(99, 102, 241, 0.12) 0%, transparent 45%),
+              #F6F4FF;
+}
+
+.dark .df-lavender-bg {
+  background: radial-gradient(circle at 10% 10%, rgba(139, 92, 246, 0.16) 0%, transparent 40%),
+              radial-gradient(circle at 90% 85%, rgba(99, 102, 241, 0.12) 0%, transparent 45%),
+              #0B0D17;
+}
+
+.df-glass-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(139, 92, 246, 0.12);
+  box-shadow: 0 8px 24px -8px rgba(109, 40, 217, 0.08);
+}
+
+.dark .df-glass-card {
+  background: rgba(19, 23, 38, 0.86);
+  border: 1px solid rgba(139, 92, 246, 0.22);
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.4);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.df-thin-scrollbar::-webkit-scrollbar {
+  height: 8px;
+}
+.df-thin-scrollbar::-webkit-scrollbar-track {
+  background: rgba(139, 92, 246, 0.12);
+  border-radius: 9999px;
+}
+.df-thin-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.55);
+  border-radius: 9999px;
+}
+.df-thin-scrollbar::-webkit-scrollbar-thumb:hover,
+.df-thin-scrollbar::-webkit-scrollbar-thumb:active {
+  background: rgba(139, 92, 246, 0.85);
+}
