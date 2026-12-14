@@ -28,11 +28,11 @@ export const env = {
   // Web Push & AI
   vapidPublicKey: process.env.VAPID_PUBLIC_KEY || '',
   vapidPrivateKey: process.env.VAPID_PRIVATE_KEY || '',
-  vapidSubject: process.env.VAPID_SUBJECT || 'mailto:admin@dailyflow.vn',
+  vapidSubject: process.env.VAPID_SUBJECT || 'mailto:support@dailyflow.local',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
 
   // Email Verification & Google OAuth
-  smtpUser: process.env.SMTP_USER || 'ptthong.www@gmail.com',
+  smtpUser: process.env.SMTP_USER || '',
   smtpPass: process.env.SMTP_PASS || '',
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
 };

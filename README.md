@@ -25,9 +25,16 @@ npm run dev
 ```
 Frontend chạy tại `http://localhost:5173` (tự động proxy `/api` sang `http://localhost:4000`).
 
-### 3. Chạy bằng Docker Compose (Khuyến nghị khi Deploy Server)
-1. Chuẩn bị `backend/.env` từ `backend/.env.example`, đặt `NODE_ENV=production` và thay `JWT_SECRET`, `JWT_REFRESH_SECRET` thành chuỗi ngẫu nhiên mạnh (>= 24 ký tự).
-2. Khởi chạy toàn bộ stack (Backend + Nginx Frontend + Volume SQLite `dailyflow_data`):
+### 3. Chạy bằng Docker Compose (Tải từ GitHub & Deploy Server)
+1. Tải mã nguồn về máy và cấu hình `backend/.env`:
+```bash
+git clone https://github.com/ptthong05/DailyFlow.git
+cd DailyFlow
+cp backend/.env.example backend/.env
+# Windows PowerShell: Copy-Item backend/.env.example backend/.env
+```
+2. Mở `backend/.env`, đặt `NODE_ENV=production`, đổi `JWT_SECRET` và `JWT_REFRESH_SECRET` thành chuỗi ngẫu nhiên mạnh (>= 24 ký tự), và điền `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD` (nếu khởi tạo CSDL mới lần đầu).
+3. Khởi chạy toàn bộ stack (Backend + Nginx Frontend + Volume SQLite `dailyflow_data`):
 ```bash
 docker compose up -d --build
 ```

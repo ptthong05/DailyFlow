@@ -57,7 +57,7 @@ Chi tiết các biến trong `backend/.env`:
 | `TELEGRAM_BOT_USERNAME` | `DailyFlowRemindBot` | Username bot Telegram (không có `@`) |
 | `TELEGRAM_WEBHOOK_SECRET` | *(trống)* | Chuỗi bí mật nếu dùng Telegram Webhook thay cho Polling |
 | `TELEGRAM_USE_POLLING` | `true` | Đặt `true` khi chạy local/máy không có HTTPS public để nhận lệnh Telegram |
-| `SMTP_USER` | `ptthong.www@gmail.com` | Email Gmail gửi OTP & Quên mật khẩu (có thể ghi đè từ trang Admin) |
+| `SMTP_USER` | *(trống)* | Email Gmail gửi OTP & Quên mật khẩu (cấu hình qua `.env` hoặc trang Admin) |
 | `SMTP_PASS` | *(trống)* | **Google App Password 16 ký tự** (xem mục 3.1) |
 | `GOOGLE_CLIENT_ID` | *(trống)* | **Google OAuth 2.0 Client ID** (có thể cấu hình trực tiếp từ trang Admin) |
 | `GEMINI_API_KEY` | *(trống)* | Tùy chọn: API key Google Gemini để nâng cao nhận diện lịch tự nhiên (nếu trống sẽ dùng parser tiếng Việt nội bộ) |
@@ -148,7 +148,13 @@ NODE_ENV=production npm start
 
 Dự án đi kèm sẵn [Dockerfile Backend](../../backend/Dockerfile), [Dockerfile Frontend (Nginx)](../../frontend/Dockerfile) và [docker-compose.yml](../../docker-compose.yml):
 
-1. Tạo file `backend/.env` từ `backend/.env.example`, đặt `JWT_SECRET` và `JWT_REFRESH_SECRET` đủ mạnh (>= 24 ký tự).
+1. Tải mã nguồn về máy và tạo file `backend/.env` từ `backend/.env.example`, đặt `JWT_SECRET`, `JWT_REFRESH_SECRET` (>= 24 ký tự) và tùy chọn `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD` để khởi tạo Admin lần đầu khi CSDL trống:
+```bash
+git clone https://github.com/ptthong05/DailyFlow.git
+cd DailyFlow
+cp backend/.env.example backend/.env
+# (PowerShell: Copy-Item backend/.env.example backend/.env)
+```
 2. Chạy lệnh dựng image và khởi động container:
 ```bash
 docker compose up -d --build

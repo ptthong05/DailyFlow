@@ -1,15 +1,26 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import bcrypt from 'bcryptjs';
 import type { Server } from 'node:http';
+
+const TEST_ADMIN_EMAIL = 'test-admin@example.test';
+const TEST_ADMIN_PASS = `Adm!${crypto.randomBytes(5).toString('hex')}`;
+const TEST_USER_EMAIL = 'test-user@example.test';
+const TEST_USER_PASS = `Usr!${crypto.randomBytes(5).toString('hex')}`;
+const TEST_SENDER_EMAIL = 'noreply@example.test';
 
 const testDbPath = path.resolve(process.cwd(), './data/test-dailyflow.sqlite');
 process.env.DB_PATH = testDbPath;
 process.env.NODE_ENV = 'test';
 process.env.TELEGRAM_BOT_TOKEN = '';
+process.env.SMTP_USER = TEST_SENDER_EMAIL;
+process.env.INITIAL_ADMIN_EMAIL = TEST_ADMIN_EMAIL;
+process.env.INITIAL_ADMIN_PASSWORD = TEST_ADMIN_PASS;
 
 const { getDb } = await import('../src/db/database.js');
-const { seedDatabase } = await import('../src/db/seed.js');
+const { seedDatabase, seedDefaultCategoriesForUser } = await import('../src/db/seed.js');
 const { createApp } = await import('../src/app.js');
 const { processTelegramCallbackQuery } = await import('../src/routes/integration.routes.js');
 const { dispatchNotification } = await import('../src/services/notificationService.js');
@@ -27,8 +38,19 @@ let adminToken = '';
 
 beforeAll(async () => {
   if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath);
-  getDb();
+  const db = getDb();
   seedDatabase();
+
+  // Seed ephemeral test-only user inside isolated test DB
+  const uid = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO profiles (id, email, password_hash, full_name, avatar_url, role, status, email_verified, needs_password_setup, auth_provider, has_password, created_at, updated_at)
+     VALUES (?, ?, ?, 'Test User', NULL, 'USER', 'ACTIVE', 1, 0, 'LOCAL', 1, ?, ?)`
+  ).run(uid, TEST_USER_EMAIL, bcrypt.hashSync(TEST_USER_PASS, 10), nowIso, nowIso);
+  db.prepare('INSERT INTO user_settings (user_id, default_reminder) VALUES (?, 10)').run(uid);
+  seedDefaultCategoriesForUser(uid);
+
   const app = createApp();
   await new Promise<void>((resolve) => {
     server = app.listen(0, () => {
@@ -70,7 +92,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     });
     expect(codeRes.status).toBe(200);
     const codeData = (await codeRes.json()) as { devCode?: string; senderEmail?: string };
-    expect(codeData.senderEmail).toBe('ptthong.www@gmail.com');
+    expect(codeData.senderEmail).toBe(TEST_SENDER_EMAIL);
     expect(codeData.devCode).toMatch(/^\d{6}$/);
 
     // Mismatched confirmPassword must fail (400)
@@ -120,8 +142,8 @@ describe('DailyFlow Backend SRS Verification', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'an.nguyen@example.com',
-        password: 'User@123456',
+        email: TEST_USER_EMAIL,
+        password: TEST_USER_PASS,
       }),
     });
     expect(loginRes.status).toBe(200);
@@ -135,8 +157,8 @@ describe('DailyFlow Backend SRS Verification', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'admin@dailyflow.vn',
-        password: 'Admin@123456',
+        email: TEST_ADMIN_EMAIL,
+        password: TEST_ADMIN_PASS,
       }),
     });
     expect(res.status).toBe(200);
@@ -262,7 +284,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     });
     expect(dashRes.status).toBe(200);
     const dashData = (await dashRes.json()) as { kpis: { totalUsers: number } };
-    expect(dashData.kpis.totalUsers).toBeGreaterThanOrEqual(7);
+    expect(dashData.kpis.totalUsers).toBeGreaterThanOrEqual(3);
   });
 
   it('FR-AI-01..03: parses "tạo lịch học tiếng anh lúc 5 am - 9 am ngày 14/12" accurately', async () => {
@@ -377,6 +399,19 @@ describe('DailyFlow Backend SRS Verification', () => {
     expect(patched.goal.status).toBe('COMPLETED');
     expect(patched.goal.current_value).toBe(180);
 
+    const createRes2 = await fetch(`${baseUrl}/goals`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({
+        title: 'Luyện thuật toán',
+        period_type: 'WEEKLY',
+        target_value: 90,
+        input_unit: 'MINUTE',
+        target_date: '2026-12-20',
+      }),
+    });
+    expect(createRes2.status).toBe(201);
+
     const listRes = await fetch(`${baseUrl}/goals?period_type=WEEKLY`, {
       headers: { Authorization: `Bearer ${userToken}` },
     });
@@ -387,10 +422,23 @@ describe('DailyFlow Backend SRS Verification', () => {
   });
 
   it('Integrations API: connects and tests Messenger and Zalo alongside Telegram', async () => {
+    const tgConnectRes = await fetch(`${baseUrl}/integrations/telegram/connect`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    expect(tgConnectRes.status).toBe(200);
+    const { linkCode } = (await tgConnectRes.json()) as { linkCode: string };
+    const tgVerifyRes = await fetch(`${baseUrl}/integrations/telegram/verify-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ code: linkCode, chat_id: '123456789' }),
+    });
+    expect(tgVerifyRes.status).toBe(200);
+
     const mesRes = await fetch(`${baseUrl}/integrations/messenger/connect`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
-      body: JSON.stringify({ external_user_id: 'an.nguyen.fb' }),
+      body: JSON.stringify({ external_user_id: 'test.user.fb' }),
     });
     expect(mesRes.status).toBe(200);
 
@@ -1166,7 +1214,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     await fetch(`${baseUrl}/admin/mail-settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ senderEmail: 'ptthong.www@gmail.com', googleClientId: '' }),
+      body: JSON.stringify({ senderEmail: TEST_SENDER_EMAIL, googleClientId: '' }),
     });
 
     // Registered user already has_password = true -> setup-password is blocked with 400
@@ -1298,7 +1346,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     const badEmailRes = await fetch(`${baseUrl}/auth/send-register-code`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'ptthong.www@gmail' }),
+      body: JSON.stringify({ email: 'bad.email@incomplete' }),
     });
     expect(badEmailRes.status).toBe(400);
 
@@ -1341,13 +1389,13 @@ describe('DailyFlow Backend SRS Verification', () => {
     const loginRes = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'an.nguyen@example.com', password: 'User@123456' }),
+      body: JSON.stringify({ email: TEST_USER_EMAIL, password: TEST_USER_PASS }),
     });
     const { accessToken } = (await loginRes.json()) as { accessToken: string };
     const weakChangeRes = await fetch(`${baseUrl}/auth/change-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ currentPassword: 'User@123456', newPassword: 'weakpass1' }),
+      body: JSON.stringify({ currentPassword: TEST_USER_PASS, newPassword: 'weakpass1' }),
     });
     expect(weakChangeRes.status).toBe(400);
   });
@@ -1356,7 +1404,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     const loginRes = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'an.nguyen@example.com', password: 'User@123456' }),
+      body: JSON.stringify({ email: TEST_USER_EMAIL, password: TEST_USER_PASS }),
     });
     const { accessToken, user } = (await loginRes.json()) as { accessToken: string; user: { id: string } };
 
@@ -1488,7 +1536,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     const adminLoginRes = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@dailyflow.vn', password: 'Admin@123456' }),
+      body: JSON.stringify({ email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASS }),
     });
     const { accessToken: adminToken } = (await adminLoginRes.json()) as { accessToken: string };
     await fetch(`${baseUrl}/admin/notifications/broadcast`, {
@@ -1542,7 +1590,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     const adminLoginRes = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@dailyflow.vn', password: 'Admin@123456' }),
+      body: JSON.stringify({ email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASS }),
     });
     const { accessToken: adminToken } = (await adminLoginRes.json()) as { accessToken: string };
 
@@ -1551,7 +1599,7 @@ describe('DailyFlow Backend SRS Verification', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
       body: JSON.stringify({
-        senderEmail: 'ptthong.www@gmail.com',
+        senderEmail: TEST_SENDER_EMAIL,
         appPassword: samplePass,
       }),
     });

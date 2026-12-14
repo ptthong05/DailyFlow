@@ -56,7 +56,7 @@ Reference of variables in `backend/.env`:
 | `TELEGRAM_BOT_USERNAME` | `DailyFlowRemindBot` | Telegram bot username (without `@`) |
 | `TELEGRAM_WEBHOOK_SECRET` | *(empty)* | Optional secret header for Telegram webhook mode |
 | `TELEGRAM_USE_POLLING` | `true` | Set `true` for local development without a public HTTPS webhook |
-| `SMTP_USER` | `ptthong.www@gmail.com` | Gmail sender address (overridable via Admin Email Settings) |
+| `SMTP_USER` | *(empty)* | Gmail sender address (configure via `.env` or Admin Email Settings UI) |
 | `SMTP_PASS` | *(empty)* | **16-character Gmail App Password** (overridable via Admin UI) |
 | `GOOGLE_CLIENT_ID` | *(empty)* | **Google OAuth 2.0 Client ID** (overridable via Admin UI) |
 | `GEMINI_API_KEY` | *(empty)* | Optional Google Gemini API key for AI schedule parsing (falls back to built-in Vietnamese parser) |
@@ -145,7 +145,13 @@ NODE_ENV=production npm start
 
 The repository provides [backend/Dockerfile](../../backend/Dockerfile), [frontend/Dockerfile](../../frontend/Dockerfile), [frontend/nginx.conf](../../frontend/nginx.conf), and [docker-compose.yml](../../docker-compose.yml):
 
-1. Create `backend/.env` from `backend/.env.example` with strong `JWT_SECRET` and `JWT_REFRESH_SECRET` values (>= 24 chars).
+1. Clone the repository, copy `backend/.env.example` to `backend/.env`, set strong `JWT_SECRET` and `JWT_REFRESH_SECRET` (>= 24 chars), and optionally set `INITIAL_ADMIN_EMAIL` / `INITIAL_ADMIN_PASSWORD` for first-time Admin creation:
+```bash
+git clone https://github.com/ptthong05/DailyFlow.git
+cd DailyFlow
+cp backend/.env.example backend/.env
+# (PowerShell: Copy-Item backend/.env.example backend/.env)
+```
 2. Build and start the stack:
 ```bash
 docker compose up -d --build

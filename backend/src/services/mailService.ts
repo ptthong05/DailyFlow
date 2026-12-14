@@ -118,7 +118,7 @@ export function getMailConfig() {
   const passSetting = readSystemSetting(KEY_SENDER_APP_PASS);
   const googleSetting = readSystemSetting(KEY_GOOGLE_CLIENT_ID);
 
-  const senderEmail = (senderSetting !== null ? senderSetting || 'ptthong.www@gmail.com' : env.smtpUser || 'ptthong.www@gmail.com').trim();
+  const senderEmail = (senderSetting !== null ? senderSetting : env.smtpUser || '').trim();
   const rawAppPassword = (passSetting !== null ? decryptSecret(passSetting, getSettingsEncryptionKey()) : env.smtpPass || '').trim();
   const appPassword = rawAppPassword;
   const googleClientId = (googleSetting !== null ? googleSetting : env.googleClientId || '').trim();
@@ -182,7 +182,9 @@ export async function sendMail(params: {
     return {
       sent: false,
       senderEmail,
-      error: `Chưa cấu hình Mật khẩu ứng dụng Gmail cho ${senderEmail}.`,
+      error: senderEmail
+        ? `Chưa cấu hình Mật khẩu ứng dụng Gmail cho ${senderEmail}.`
+        : 'Chưa cấu hình Email gửi và Mật khẩu ứng dụng Gmail.',
     };
   }
 

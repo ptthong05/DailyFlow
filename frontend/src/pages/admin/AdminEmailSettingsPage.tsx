@@ -4,7 +4,7 @@ import { apiRequest } from '../../services/api';
 import { useUiStore } from '../../stores/uiStore';
 
 export function AdminEmailSettingsPage() {
-  const [senderEmail, setSenderEmail] = useState('ptthong.www@gmail.com');
+  const [senderEmail, setSenderEmail] = useState('');
   const [appPassword, setAppPassword] = useState('');
   const [showAppPassword, setShowAppPassword] = useState(false);
   const [hasAppPassword, setHasAppPassword] = useState(false);
@@ -16,7 +16,7 @@ export function AdminEmailSettingsPage() {
   useEffect(() => {
     apiRequest<{ senderEmail: string; hasAppPassword: boolean; googleClientId: string }>('/admin/mail-settings')
       .then((res) => {
-        setSenderEmail(res.senderEmail || 'ptthong.www@gmail.com');
+        setSenderEmail(res.senderEmail || '');
         setHasAppPassword(Boolean(res.hasAppPassword));
         setGoogleClientId(res.googleClientId || '');
       })
@@ -104,7 +104,7 @@ export function AdminEmailSettingsPage() {
                 required
                 value={senderEmail}
                 onChange={(e) => setSenderEmail(e.target.value)}
-                placeholder="ptthong.www@gmail.com"
+                placeholder="email-gui-ma@gmail.com"
                 className="w-full bg-transparent text-xs font-medium outline-none dark:text-white"
               />
             </div>
