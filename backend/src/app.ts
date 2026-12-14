@@ -19,12 +19,23 @@ export function createApp() {
 
   app.set('trust proxy', 1);
   app.use(helmet());
+  const configuredOrigins = env.frontendUrl
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
   app.use(
     cors({
       origin:
-        env.frontendUrl === '*'
+        env.frontendUrl.trim() === '*'
           ? true
-          : [env.frontendUrl, 'http://localhost:5173', 'http://localhost:4173', 'http://localhost:8080', 'http://localhost'],
+          : [
+              ...configuredOrigins,
+              'http://localhost:5173',
+              'http://localhost:4173',
+              'http://localhost:8080',
+              'http://localhost',
+            ],
       credentials: true,
     })
   );

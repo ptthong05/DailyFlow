@@ -33,7 +33,7 @@ export function escapeHtml(text: string): string {
 }
 
 export function buildTelegramCheckOnAppButton(appPath = '/dashboard'): Record<string, string> {
-  const base = env.frontendUrl.replace(/\/+$/, '');
+  const base = env.frontendUrl.split(',')[0].trim().replace(/\/+$/, '');
   const cleanPath = appPath.startsWith('/') ? appPath : `/${appPath}`;
   const fullUrl = `${base}${cleanPath}`;
   try {

@@ -4,6 +4,9 @@
   "description": "DailyFlow Smart Personal Schedule Management - Node.js Express Backend",
   "main": "dist/server.js",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",

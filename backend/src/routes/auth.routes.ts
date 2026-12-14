@@ -634,7 +634,8 @@ router.post('/auth/forgot-password', async (req, res, next) => {
       'INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
     ).run(newId(), profile.id, hashToken(resetToken), expiresAt, new Date().toISOString());
 
-    const resetUrl = `${env.frontendUrl.replace(/\/+$/, '')}/reset-password?token=${encodeURIComponent(resetToken)}`;
+    const primaryFrontendUrl = env.frontendUrl.split(',')[0].trim().replace(/\/+$/, '');
+    const resetUrl = `${primaryFrontendUrl}/reset-password?token=${encodeURIComponent(resetToken)}`;
     const mailRes = await sendForgotPasswordEmail({
       to: normalizedEmail,
       fullName: profile.full_name,
