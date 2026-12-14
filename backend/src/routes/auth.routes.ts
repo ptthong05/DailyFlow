@@ -306,7 +306,7 @@ router.post('/auth/google', async (req, res, next) => {
         picture?: string;
         aud?: string;
       };
-      if (googleClientId && info.aud && info.aud !== googleClientId) {
+      if (googleClientId && info.aud !== googleClientId) {
         throw new AppError('Google Client ID không khớp.', 401);
       }
       email = (info.email || '').trim().toLowerCase();
@@ -314,6 +314,19 @@ router.post('/auth/google', async (req, res, next) => {
       picture = info.picture || null;
       emailVerified = info.email_verified === true || info.email_verified === 'true';
     } else if (body.accessToken) {
+      if (googleClientId) {
+        const tokenInfoRes = await fetch(
+          `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(body.accessToken)}`
+        );
+        if (!tokenInfoRes.ok) {
+          throw new AppError('Google Access Token không hợp lệ.', 401);
+        }
+        const tokenInfo = (await tokenInfoRes.json()) as { aud?: string; azp?: string };
+        const matchedAud = tokenInfo.aud === googleClientId || tokenInfo.azp === googleClientId;
+        if (!matchedAud) {
+          throw new AppError('Google Client ID không khớp.', 401);
+        }
+      }
       const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${body.accessToken}` },
       });

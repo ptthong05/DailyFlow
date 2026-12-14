@@ -4,7 +4,7 @@ import { getDb } from '../db/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { runSchedulerTick } from '../services/schedulerService.js';
-import { dispatchNotification } from '../services/notificationService.js';
+import { dispatchNotification, escapeHtml } from '../services/notificationService.js';
 import { bumpUserSync } from '../services/syncService.js';
 import { buildDailyFlowEmailHtml, getMailConfigPublic, sendMail, updateMailConfig } from '../services/mailService.js';
 import { newId } from '../utils/crypto.js';
@@ -731,7 +731,7 @@ router.post('/admin/mail-settings/test', async (req, res, next) => {
       text: `Email thử nghiệm gửi thành công từ ${cfg.senderEmail}.`,
       html: buildDailyFlowEmailHtml({
         headingHtml: `<h2 style="margin:14px 0 0;font-size:20px;font-weight:700;color:#0F172A;">Kiểm tra cấu hình Email</h2>`,
-        bodyHtml: `<p style="margin:0;font-size:14px;line-height:1.6;color:#334155;">Email thử nghiệm từ <strong>DailyFlow</strong> đã được gửi thành công qua tài khoản <strong>${cfg.senderEmail}</strong>.</p>`,
+        bodyHtml: `<p style="margin:0;font-size:14px;line-height:1.6;color:#334155;">Email thử nghiệm từ <strong>DailyFlow</strong> đã được gửi thành công qua tài khoản <strong>${escapeHtml(cfg.senderEmail)}</strong>.</p>`,
       }),
     });
     if (!result.sent) {

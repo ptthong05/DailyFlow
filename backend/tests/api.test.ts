@@ -1537,4 +1537,51 @@ describe('DailyFlow Backend SRS Verification', () => {
     expect(notifRow.message).not.toContain('Chưa hoàn thành');
     expect(notifRow.action_resolved_at).not.toBeNull();
   });
+
+  it('Security hardening: encrypts Gmail App Password at rest (AES-256-GCM) and rejects invalid webhook secret', async () => {
+    const adminLoginRes = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@dailyflow.vn', password: 'Admin@123456' }),
+    });
+    const { accessToken: adminToken } = (await adminLoginRes.json()) as { accessToken: string };
+
+    const samplePass = 'abcd efgh ijkl mnop';
+    const saveRes = await fetch(`${baseUrl}/admin/mail-settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        senderEmail: 'ptthong.www@gmail.com',
+        appPassword: samplePass,
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    const { getDb } = await import('../src/db/database.js');
+    const db = getDb();
+    const row = db
+      .prepare("SELECT setting_value FROM system_settings WHERE setting_key = 'mail_sender_app_password'")
+      .get() as { setting_value: string };
+    const storedVal = JSON.parse(row.setting_value) as string;
+    expect(storedVal.startsWith('enc:v1:')).toBe(true);
+    expect(storedVal).not.toContain('abcdefghijklmnop');
+
+    const { getMailConfig } = await import('../src/services/mailService.js');
+    expect(getMailConfig().appPassword).toBe('abcdefghijklmnop');
+
+    // Webhook secret validation rejects invalid token with 403
+    const { env } = await import('../src/config/env.js');
+    const prevSecret = env.telegramWebhookSecret;
+    env.telegramWebhookSecret = 'test-webhook-secret-123';
+    try {
+      const badHook = await fetch(`${baseUrl}/integrations/telegram/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'wrong' },
+        body: JSON.stringify({}),
+      });
+      expect(badHook.status).toBe(403);
+    } finally {
+      env.telegramWebhookSecret = prevSecret;
+    }
+  });
 });

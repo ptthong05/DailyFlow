@@ -17,6 +17,7 @@ import adminRoutes from './routes/admin.routes.js';
 export function createApp() {
   const app = express();
 
+  app.set('trust proxy', 1);
   app.use(helmet());
   app.use(
     cors({
@@ -32,9 +33,22 @@ export function createApp() {
     max: 300,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: () => env.nodeEnv === 'test',
     message: { error: 'Vượt giới hạn yêu cầu. Vui lòng thử lại sau ít phút.' },
   });
+  const authStrictLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: () => env.nodeEnv === 'test',
+    message: { error: 'Quá nhiều lần thử xác thực từ IP này. Vui lòng thử lại sau 15 phút.' },
+  });
   app.use('/api', apiLimiter);
+  app.use('/api/auth/login', authStrictLimiter);
+  app.use('/api/auth/register', authStrictLimiter);
+  app.use('/api/auth/forgot-password', authStrictLimiter);
+  app.use('/api/auth/send-register-code', authStrictLimiter);
   app.use('/api', adminActivityNotifier);
 
   app.get('/api/health', (_req, res) => {

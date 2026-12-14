@@ -19,7 +19,7 @@ import {
   updateOccurrenceStatus,
 } from '../services/scheduleService.js';
 import { bumpUserSync } from '../services/syncService.js';
-import { generateLinkCode, hashToken, newId } from '../utils/crypto.js';
+import { generateLinkCode, hashToken, newId, timingSafeSecretEqual } from '../utils/crypto.js';
 
 const router = Router();
 
@@ -659,9 +659,13 @@ async function tryLinkProviderByCode(
 // Public Telegram Webhook
 router.post('/integrations/telegram/webhook', async (req, res, next) => {
   try {
+    if (env.nodeEnv === 'production' && !env.telegramWebhookSecret) {
+      res.status(403).json({ error: 'Telegram webhook chưa được cấu hình TELEGRAM_WEBHOOK_SECRET.' });
+      return;
+    }
     if (env.telegramWebhookSecret) {
-      const secretHeader = req.headers['x-telegram-bot-api-secret-token'];
-      if (secretHeader !== env.telegramWebhookSecret) {
+      const secretHeader = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+      if (!timingSafeSecretEqual(env.telegramWebhookSecret, secretHeader)) {
         res.status(403).json({ error: 'Invalid webhook secret' });
         return;
       }
@@ -694,6 +698,10 @@ router.get('/integrations/messenger/webhook', (req, res) => {
 
 router.post('/integrations/messenger/webhook', async (req, res, next) => {
   try {
+    if (env.nodeEnv === 'production' && !process.env.MESSENGER_APP_SECRET) {
+      res.status(403).json({ error: 'Messenger webhook chưa được cấu hình MESSENGER_APP_SECRET.' });
+      return;
+    }
     const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
     for (const entry of entries) {
       const messaging = Array.isArray(entry.messaging) ? entry.messaging : [];
@@ -791,6 +799,10 @@ router.post('/integrations/messenger/webhook', async (req, res, next) => {
 // Public Zalo OA Webhook Receiver
 router.post('/integrations/zalo/webhook', async (req, res, next) => {
   try {
+    if (env.nodeEnv === 'production' && !env.zaloOaSecret) {
+      res.status(403).json({ error: 'Zalo webhook chưa được cấu hình ZALO_OA_SECRET.' });
+      return;
+    }
     const eventName = req.body?.event_name;
     if (eventName === 'user_send_text') {
       const senderId = req.body?.sender?.id ? String(req.body.sender.id) : null;

@@ -4,7 +4,11 @@ import nodemailer from 'nodemailer';
 import { Resvg } from '@resvg/resvg-js';
 import { env } from '../config/env.js';
 import { getDb } from '../db/database.js';
-import { newId } from '../utils/crypto.js';
+import { decryptSecret, encryptSecret, newId } from '../utils/crypto.js';
+
+function getSettingsEncryptionKey(): string {
+  return (process.env.SETTINGS_ENCRYPTION_KEY || env.jwtSecret).trim();
+}
 
 const KEY_SENDER_EMAIL = 'mail_sender_email';
 const KEY_SENDER_APP_PASS = 'mail_sender_app_password';
@@ -115,7 +119,8 @@ export function getMailConfig() {
   const googleSetting = readSystemSetting(KEY_GOOGLE_CLIENT_ID);
 
   const senderEmail = (senderSetting !== null ? senderSetting || 'ptthong.www@gmail.com' : env.smtpUser || 'ptthong.www@gmail.com').trim();
-  const appPassword = (passSetting !== null ? passSetting : env.smtpPass || '').trim();
+  const rawAppPassword = (passSetting !== null ? decryptSecret(passSetting, getSettingsEncryptionKey()) : env.smtpPass || '').trim();
+  const appPassword = rawAppPassword;
   const googleClientId = (googleSetting !== null ? googleSetting : env.googleClientId || '').trim();
   return { senderEmail, appPassword, googleClientId };
 }
@@ -142,10 +147,11 @@ export function updateMailConfig(params: {
     params.updatedBy
   );
   if (typeof params.appPassword === 'string' && params.appPassword.trim()) {
+    const cleaned = params.appPassword.trim().replace(/\s+/g, '');
     upsertSystemSetting(
       KEY_SENDER_APP_PASS,
-      params.appPassword.trim().replace(/\s+/g, ''),
-      'Mật khẩu ứng dụng Gmail SMTP (bí mật)',
+      encryptSecret(cleaned, getSettingsEncryptionKey()),
+      'Mật khẩu ứng dụng Gmail SMTP (mã hóa AES-256-GCM)',
       params.updatedBy
     );
   }
