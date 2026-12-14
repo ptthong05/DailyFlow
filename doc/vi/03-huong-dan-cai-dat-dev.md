@@ -109,10 +109,6 @@ cd d:\DailyFlow\frontend
 npm run dev
 ```
 
-### Tài khoản Demo (được seed khi DB mới)
-- **ADMIN**: `admin@dailyflow.vn` / `Admin@123456`
-- **USER**: `an.nguyen@example.com` / `User@123456`
-
 ---
 
 ## 5. Kiểm thử & Build Production

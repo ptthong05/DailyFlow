@@ -106,10 +106,6 @@ cd d:\DailyFlow\frontend
 npm run dev
 ```
 
-### Seeded Demo Accounts (Fresh DB)
-- **ADMIN**: `admin@dailyflow.vn` / `Admin@123456`
-- **USER**: `an.nguyen@example.com` / `User@123456`
-
 ---
 
 ## 5. Testing & Production Build

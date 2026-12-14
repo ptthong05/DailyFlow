@@ -34,8 +34,3 @@ cd backend && npm run typecheck && npm run build && npm test
 # Frontend
 cd frontend && npm run typecheck && npm run build
 ```
-
-## Tài khoản Demo (khi seed DB mới)
-
-- **USER**: `an.nguyen@example.com` / `User@123456`
-- **ADMIN**: `admin@dailyflow.vn` / `Admin@123456`
