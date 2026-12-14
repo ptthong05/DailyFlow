@@ -141,3 +141,21 @@ NODE_ENV=production npm start
 > 1. Thay đổi `JWT_SECRET` và `JWT_REFRESH_SECRET` thành chuỗi ngẫu nhiên mạnh.
 > 2. Đặt `FRONTEND_URL` thành domain HTTPS thật (khi `FRONTEND_URL` không còn là `localhost`, nút **Check trên app** trên Telegram sẽ tự chuyển sang link URL trực tiếp tới web).
 > 3. Thiết lập `TZ=Asia/Ho_Chi_Minh` trên server nếu cần đồng bộ múi giờ hệ điều hành với giờ Việt Nam.
+
+---
+
+## 6. Triển khai bằng Docker & Docker Compose
+
+Dự án đi kèm sẵn [Dockerfile Backend](../../backend/Dockerfile), [Dockerfile Frontend (Nginx)](../../frontend/Dockerfile) và [docker-compose.yml](../../docker-compose.yml):
+
+1. Tạo file `backend/.env` từ `backend/.env.example`, đặt `JWT_SECRET` và `JWT_REFRESH_SECRET` đủ mạnh (>= 24 ký tự).
+2. Chạy lệnh dựng image và khởi động container:
+```bash
+docker compose up -d --build
+```
+- **Frontend (Nginx)**: chạy tại cổng `8080` (tùy chỉnh qua `APP_PORT`), tự proxy `/api/*` sang container `backend:4000`.
+- **Backend (Node 22 + SQLite)**: chạy tại cổng `4000`, dữ liệu CSDL thật lưu bền vững trong volume `dailyflow_data` (`/app/data/dailyflow.sqlite`).
+- **Sao lưu DB từ Docker volume**:
+```bash
+docker cp dailyflow-backend:/app/data/dailyflow.sqlite ./backup-dailyflow.sqlite
+```

@@ -25,6 +25,15 @@ npm run dev
 ```
 Frontend chạy tại `http://localhost:5173` (tự động proxy `/api` sang `http://localhost:4000`).
 
+### 3. Chạy bằng Docker Compose (Khuyến nghị khi Deploy Server)
+1. Chuẩn bị `backend/.env` từ `backend/.env.example`, đặt `NODE_ENV=production` và thay `JWT_SECRET`, `JWT_REFRESH_SECRET` thành chuỗi ngẫu nhiên mạnh (>= 24 ký tự).
+2. Khởi chạy toàn bộ stack (Backend + Nginx Frontend + Volume SQLite `dailyflow_data`):
+```bash
+docker compose up -d --build
+```
+- Ứng dụng truy cập tại `http://localhost:8080` (Nginx tự proxy `/api/*` sang `backend:4000`).
+- Kiểm tra trạng thái container: `docker compose ps` | Xem log: `docker compose logs -f`.
+
 ## Kiểm thử & Build
 
 ```bash

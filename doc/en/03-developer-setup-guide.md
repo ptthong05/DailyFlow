@@ -138,3 +138,21 @@ NODE_ENV=production npm start
 > 1. Replace `JWT_SECRET` and `JWT_REFRESH_SECRET` with strong random secrets.
 > 2. Set `FRONTEND_URL` to your public HTTPS domain (Telegram `Check trên app` buttons automatically switch from `callback_data` fallback to direct URL buttons when `FRONTEND_URL` is non-localhost).
 > 3. Configure `TZ=Asia/Ho_Chi_Minh` on Linux containers if OS local time should match Vietnam time.
+
+---
+
+## 6. Deployment with Docker & Docker Compose
+
+The repository provides [backend/Dockerfile](../../backend/Dockerfile), [frontend/Dockerfile](../../frontend/Dockerfile), [frontend/nginx.conf](../../frontend/nginx.conf), and [docker-compose.yml](../../docker-compose.yml):
+
+1. Create `backend/.env` from `backend/.env.example` with strong `JWT_SECRET` and `JWT_REFRESH_SECRET` values (>= 24 chars).
+2. Build and start the stack:
+```bash
+docker compose up -d --build
+```
+- **Frontend (Nginx)**: exposed on port `8080` (configurable via `APP_PORT`), automatically proxying `/api/*` to `backend:4000`.
+- **Backend (Node 22 + SQLite)**: runs non-root on port `4000` with persistent SQLite storage in Docker volume `dailyflow_data` (`/app/data/dailyflow.sqlite`).
+- **Backup SQLite from Docker volume**:
+```bash
+docker cp dailyflow-backend:/app/data/dailyflow.sqlite ./backup-dailyflow.sqlite
+```

@@ -67,3 +67,16 @@ jobs:
 
       - name: Build Vite + PWA
         run: npm run build
+
+  docker:
+    name: Docker Compose Config & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
+
+      - name: Build Backend & Frontend Docker images
+        run: docker compose build

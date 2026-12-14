@@ -21,7 +21,10 @@ export function createApp() {
   app.use(helmet());
   app.use(
     cors({
-      origin: env.frontendUrl === '*' ? true : [env.frontendUrl, 'http://localhost:5173', 'http://localhost:4173'],
+      origin:
+        env.frontendUrl === '*'
+          ? true
+          : [env.frontendUrl, 'http://localhost:5173', 'http://localhost:4173', 'http://localhost:8080', 'http://localhost'],
       credentials: true,
     })
   );
