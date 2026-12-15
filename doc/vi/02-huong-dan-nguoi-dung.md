@@ -84,7 +84,7 @@ Bạn có thể sử dụng Trợ lý AI ở trang **Trợ lý AI** (`/assistant
 #### 5.1. Liên kết Telegram nhận thông báo 2 chiều
 1. Vào mục **Cài đặt** → **Kết nối kênh thông báo** → chọn **Telegram** → nhấn **Kết nối ngay**.
 2. Hệ thống cấp một mã riêng dạng **`DF-xxxxxx`** (mỗi tài khoản có mã riêng, hiệu lực 10 phút).
-3. Nhấn mở bot Telegram (`@DailyFlowRemindBot` hoặc bot được cấu hình) và gửi `/start DF-xxxxxx` (hoặc gửi trực tiếp `DF-xxxxxx`).
+3. Nhấn mở bot Telegram (`@DailyFlowRemind_bot` hoặc bot được cấu hình) và gửi `/start DF-xxxxxx` (hoặc gửi trực tiếp `DF-xxxxxx`).
 4. Sau khi liên kết, bạn có thể nhấn **Gửi thử** để nhận tin nhắn kèm biểu đồ thống kê PNG.
 
 #### 5.2. Tương tác ngay trên Telegram

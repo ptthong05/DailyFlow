@@ -53,7 +53,7 @@ Reference of variables in `backend/.env`:
 | `FRONTEND_URL` | `http://localhost:5173` | Frontend origin for CORS, reset-password links, and Telegram `Check trên app` URL buttons |
 | `DB_PATH` | `./data/dailyflow.sqlite` | Path to the SQLite database file |
 | `TELEGRAM_BOT_TOKEN` | *(empty)* | Bot token from `@BotFather` on Telegram |
-| `TELEGRAM_BOT_USERNAME` | `DailyFlowRemindBot` | Telegram bot username (without `@`) |
+| `TELEGRAM_BOT_USERNAME` | `DailyFlowRemind_bot` | Telegram bot username (without `@`) |
 | `TELEGRAM_WEBHOOK_SECRET` | *(empty)* | Optional secret header for Telegram webhook mode |
 | `TELEGRAM_USE_POLLING` | `true` | Set `true` for local development without a public HTTPS webhook |
 | `SMTP_USER` | *(empty)* | Gmail sender address (configure via `.env` or Admin Email Settings UI) |

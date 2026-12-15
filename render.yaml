@@ -24,7 +24,7 @@ services:
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: TELEGRAM_BOT_USERNAME
-        value: DailyFlowRemindBot
+        value: DailyFlowRemind_bot
       - key: TELEGRAM_WEBHOOK_SECRET
         generateValue: true
       - key: TELEGRAM_USE_POLLING

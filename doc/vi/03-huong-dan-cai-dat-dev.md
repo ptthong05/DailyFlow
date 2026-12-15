@@ -54,7 +54,7 @@ Chi tiết các biến trong `backend/.env`:
 | `FRONTEND_URL` | `http://localhost:5173` | URL frontend phục vụ CORS, link đặt lại mật khẩu và nút `Check trên app` trên Telegram |
 | `DB_PATH` | `./data/dailyflow.sqlite` | Đường dẫn file CSDL SQLite thật |
 | `TELEGRAM_BOT_TOKEN` | *(trống)* | Token từ `@BotFather` trên Telegram (`/newbot`) |
-| `TELEGRAM_BOT_USERNAME` | `DailyFlowRemindBot` | Username bot Telegram (không có `@`) |
+| `TELEGRAM_BOT_USERNAME` | `DailyFlowRemind_bot` | Username bot Telegram (không có `@`) |
 | `TELEGRAM_WEBHOOK_SECRET` | *(trống)* | Chuỗi bí mật nếu dùng Telegram Webhook thay cho Polling |
 | `TELEGRAM_USE_POLLING` | `true` | Đặt `true` khi chạy local/máy không có HTTPS public để nhận lệnh Telegram |
 | `SMTP_USER` | *(trống)* | Email Gmail gửi OTP & Quên mật khẩu (cấu hình qua `.env` hoặc trang Admin) |

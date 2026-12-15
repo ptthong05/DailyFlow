@@ -13,7 +13,7 @@ export const env = {
 
   // Telegram Bot API
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
-  telegramBotUsername: process.env.TELEGRAM_BOT_USERNAME || 'DailyFlowRemindBot',
+  telegramBotUsername: (process.env.TELEGRAM_BOT_USERNAME || 'DailyFlowRemind_bot').replace(/^@+/, ''),
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
   telegramUsePolling: process.env.TELEGRAM_USE_POLLING !== 'false',
 

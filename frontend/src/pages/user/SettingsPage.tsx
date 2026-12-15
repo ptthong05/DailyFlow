@@ -39,7 +39,7 @@ export function SettingsPage() {
   const [savingSummary, setSavingSummary] = useState(false);
 
   const [linkCode, setLinkCode] = useState('');
-  const [botUsername, setBotUsername] = useState('DailyFlowRemindBot');
+  const [botUsername, setBotUsername] = useState('DailyFlowRemind_bot');
   const [verifyCodeInput, setVerifyCodeInput] = useState('');
   const [channelConfigured, setChannelConfigured] = useState<{
     TELEGRAM: boolean;
@@ -59,7 +59,7 @@ export function SettingsPage() {
       ]);
       setSettings(sRes.settings);
       setIntegrations(iRes.integrations);
-      setBotUsername(iRes.botUsername);
+      if (iRes.botUsername) setBotUsername(iRes.botUsername.replace(/^@+/, ''));
       if (iRes.channelConfigured) setChannelConfigured(iRes.channelConfigured);
       if (sRes.settings?.theme) setTheme(sRes.settings.theme);
       if (sRes.settings?.font_size) setFontSize(mapDbFontSize(sRes.settings.font_size));
@@ -127,7 +127,7 @@ export function SettingsPage() {
       });
       setLinkCode(res.linkCode);
       setVerifyCodeInput(res.linkCode);
-      setBotUsername(res.botUsername);
+      if (res.botUsername) setBotUsername(res.botUsername.replace(/^@+/, ''));
       setTelegramModalOpen(true);
     } catch (err) {
       addToast('error', err instanceof Error ? err.message : 'Không thể tạo mã liên kết.');
