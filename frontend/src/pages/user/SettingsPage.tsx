@@ -74,6 +74,23 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (!telegramModalOpen) return;
+    const timer = setInterval(() => {
+      apiRequest<{ integrations: IntegrationItem[] }>('/integrations')
+        .then((res) => {
+          const tg = res.integrations.find((i) => i.provider === 'TELEGRAM' && i.status === 'CONNECTED');
+          if (tg) {
+            setIntegrations(res.integrations);
+            setTelegramModalOpen(false);
+            addToast('success', 'Kết nối Telegram thành công!');
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [telegramModalOpen]);
+
+  useEffect(() => {
+    if (!telegramModalOpen) return;
     const id = setInterval(() => {
       apiRequest<{ integrations: IntegrationItem[] }>('/integrations')
         .then((res) => {

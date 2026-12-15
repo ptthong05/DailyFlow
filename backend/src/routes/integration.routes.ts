@@ -487,7 +487,7 @@ export async function processTelegramIncomingMessage(message: {
     if (!code) {
       await sendTelegramMessage(
         chatId,
-        'Chào mừng đến với DailyFlow Bot!\nĐể liên kết tài khoản, hãy gửi mã <b>DF-xxxxxx</b> (xem trên web tại mục Cá nhân → Telegram).'
+        'Chào mừng đến với DailyFlow Bot!\nĐể liên kết tài khoản, hãy gửi mã <b>DF-xxxxxx</b> (xem trên web tại mục Cài đặt → Kết nối Telegram).'
       );
       return;
     }
