@@ -30,7 +30,10 @@ export function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [googleClientId, setGoogleClientId] = useState(
-    (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || ''
+    ((import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '')
   );
   const [error, setError] = useState('');
   const [deletedZalo, setDeletedZalo] = useState<{ phone: string; url: string } | null>(null);
@@ -41,7 +44,9 @@ export function LoginPage() {
   useEffect(() => {
     apiRequest<{ clientId: string | null }>('/auth/google-config')
       .then((res) => {
-        if (res.clientId) setGoogleClientId(res.clientId);
+        if (res.clientId) {
+          setGoogleClientId(res.clientId.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, ''));
+        }
       })
       .catch(() => {});
   }, []);

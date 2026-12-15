@@ -113,6 +113,10 @@ function upsertSystemSetting(key: string, value: string, description: string, up
   }
 }
 
+function normalizeGoogleClientId(raw: string): string {
+  return raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+}
+
 export function getMailConfig() {
   const senderSetting = readSystemSetting(KEY_SENDER_EMAIL);
   const passSetting = readSystemSetting(KEY_SENDER_APP_PASS);
@@ -121,7 +125,7 @@ export function getMailConfig() {
   const senderEmail = (senderSetting !== null ? senderSetting : env.smtpUser || '').trim();
   const rawAppPassword = (passSetting !== null ? decryptSecret(passSetting, getSettingsEncryptionKey()) : env.smtpPass || '').trim();
   const appPassword = rawAppPassword;
-  const googleClientId = (googleSetting !== null ? googleSetting : env.googleClientId || '').trim();
+  const googleClientId = normalizeGoogleClientId(googleSetting !== null ? googleSetting : env.googleClientId || '');
   return { senderEmail, appPassword, googleClientId };
 }
 
@@ -158,7 +162,7 @@ export function updateMailConfig(params: {
   if (typeof params.googleClientId === 'string') {
     upsertSystemSetting(
       KEY_GOOGLE_CLIENT_ID,
-      params.googleClientId.trim(),
+      normalizeGoogleClientId(params.googleClientId),
       'Google OAuth Client ID cho đăng nhập nhanh Google',
       params.updatedBy
     );
