@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../services/api';
+import { DateInput } from './DateInput';
 import { useUiStore } from '../stores/uiStore';
 import type { Category, NotificationChannel, Priority } from '../types';
 
@@ -460,11 +461,11 @@ export function ScheduleFormModal() {
             <div className="space-y-2.5">
               <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800">
                 <Calendar className="h-4 w-4 text-violet-500" />
-                <input
-                  type="date"
+                <DateInput
                   min={editingOccurrence ? undefined : todayMinStr}
                   value={date}
-                  onChange={(e) => setDate(e.target.value)}
+                  onChange={setDate}
+                  aria-label="Ngày"
                   className="w-full bg-transparent text-sm font-medium text-slate-800 outline-none dark:text-slate-100"
                 />
               </div>
@@ -513,11 +514,11 @@ export function ScheduleFormModal() {
               {frequency !== 'NONE' && (
                 <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
                   <span>Kết thúc vào ngày (tuỳ chọn):</span>
-                  <input
-                    type="date"
+                  <DateInput
                     value={untilDate}
-                    onChange={(e) => setUntilDate(e.target.value)}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    onChange={setUntilDate}
+                    aria-label="Ngày kết thúc lặp lại"
+                    className="w-36 rounded-lg border border-slate-200 px-2 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   />
                 </div>
               )}

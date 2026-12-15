@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Calendar, CheckCircle2, Clock, Plus, Target, Trash2 } from 'lucide-react';
+import { DateInput } from '../../components/DateInput';
 import { apiRequest } from '../../services/api';
 import { useUiStore } from '../../stores/uiStore';
 
@@ -301,13 +302,13 @@ export function GoalsPage() {
             <span>
               Hạn hoàn thành <span className="text-rose-500">*</span>:
             </span>
-            <input
-              type="date"
+            <DateInput
               required
               min={todayMinStr}
               value={targetDate}
-              onChange={(e) => setTargetDate(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              onChange={setTargetDate}
+              aria-label="Hạn hoàn thành"
+              className="w-36 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
           </div>
           <div className="flex items-center gap-1.5">

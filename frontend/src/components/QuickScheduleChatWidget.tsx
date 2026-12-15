@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
+import { DateInput } from './DateInput';
 import { useUiStore } from '../stores/uiStore';
 
 interface ChatProposal {
@@ -367,12 +368,12 @@ export function QuickScheduleChatWidget() {
                         <span className="mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase text-slate-400">
                           <Calendar className="h-3 w-3" /> Ngày
                         </span>
-                        <input
-                          type="date"
+                        <DateInput
                           min={todayMinStr}
                           disabled={Boolean(m.saved || m.cancelled)}
                           value={m.proposal.date}
-                          onChange={(e) => updateProposalField(m.id, 'date', e.target.value)}
+                          onChange={(val) => updateProposalField(m.id, 'date', val)}
+                          aria-label="Ngày lịch trình"
                           className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
                       </div>

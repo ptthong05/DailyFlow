@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Calendar, CheckCircle2, Sparkles, Clock, AlertTriangle, FileEdit } from 'lucide-react';
+import { DateInput } from '../../components/DateInput';
 import { apiRequest } from '../../services/api';
 import { useUiStore } from '../../stores/uiStore';
 
@@ -233,10 +234,10 @@ export function AssistantPage() {
             />
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-slate-700">
               <Calendar className="h-4 w-4 text-violet-500" />
-              <input
-                type="date"
+              <DateInput
                 value={proposal.date}
-                onChange={(e) => updateProposal({ date: e.target.value })}
+                onChange={(val) => updateProposal({ date: val })}
+                aria-label="Ngày đề xuất"
                 className="w-full bg-transparent outline-none dark:text-white"
               />
             </div>
