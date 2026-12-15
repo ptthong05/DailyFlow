@@ -104,6 +104,14 @@ export function LandingPage() {
           })}
         </div>
       </main>
+
+      <footer className="mx-auto flex max-w-6xl items-center justify-center gap-4 px-4 pb-8 text-xs text-slate-500 dark:text-slate-400">
+        <span>© {new Date().getFullYear()} DailyFlow</span>
+        <span>•</span>
+        <Link to="/privacy" className="font-semibold text-violet-600 hover:underline dark:text-violet-400">
+          Chính sách quyền riêng tư
+        </Link>
+      </footer>
     </div>
   );
 }

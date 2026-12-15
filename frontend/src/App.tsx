@@ -10,6 +10,7 @@ import { LandingPage } from './pages/public/LandingPage';
 import { LoginPage } from './pages/public/LoginPage';
 import { RegisterPage } from './pages/public/RegisterPage';
 import { ForgotPasswordPage } from './pages/public/ForgotPasswordPage';
+import { PrivacyPolicyPage } from './pages/public/PrivacyPolicyPage';
 import { ResetPasswordPage } from './pages/public/ResetPasswordPage';
 import { SetupPasswordPage } from './pages/public/SetupPasswordPage';
 
@@ -40,6 +41,7 @@ export function App() {
       <Routes>
         {/* Public Routes (SRS 9.1) */}
         <Route path="/" element={<LandingPage />} />
+        <Route path="/privacy" element={<PrivacyPolicyPage />} />
         <Route element={<AuthLayout />}>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />

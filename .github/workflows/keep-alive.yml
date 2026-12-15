@@ -1,0 +1,15 @@
+name: Render Keep-Alive
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-backend:
+    name: Ping Render Health Endpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake / Keep-Alive Backend
+        run: curl -fsS --max-time 60 --retry 2 https://dailyflow-backend-1slm.onrender.com/api/health
