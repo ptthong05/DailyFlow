@@ -1,27 +1,170 @@
-import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createClient, type Client, type InValue, type ResultSet, type Transaction } from '@libsql/client';
 import { env } from '../config/env.js';
 
-let dbInstance: DatabaseSync | null = null;
+export interface RunResult {
+  changes: number;
+  lastInsertRowid: number | bigint;
+}
 
-export function getDb(): DatabaseSync {
-  if (dbInstance) return dbInstance;
+export interface PreparedStatement {
+  get: <T = Record<string, unknown>>(...args: unknown[]) => Promise<T | undefined>;
+  all: <T = Record<string, unknown>>(...args: unknown[]) => Promise<T[]>;
+  run: (...args: unknown[]) => Promise<RunResult>;
+}
 
-  const dir = path.dirname(env.dbPath);
+export interface DbExecutor {
+  prepare: (sql: string) => PreparedStatement;
+  exec: (sql: string) => Promise<void>;
+}
+
+const txStorage = new AsyncLocalStorage<DbExecutor>();
+
+let clientInstance: Client | null = null;
+let initializedPromise: Promise<DbExecutor> | null = null;
+
+function toInArgs(args: unknown[]): InValue[] {
+  return args.map((v) => {
+    if (v === undefined || v === null) return null;
+    if (typeof v === 'boolean') return v ? 1 : 0;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint' || v instanceof Uint8Array) {
+      return v;
+    }
+    if (v instanceof Date) return v.toISOString();
+    return String(v);
+  });
+}
+
+function rowToObject<T>(columns: string[], row: ResultSet['rows'][number]): T {
+  const obj: Record<string, unknown> = {};
+  for (let i = 0; i < columns.length; i++) {
+    obj[columns[i]] = row[i];
+  }
+  return obj as T;
+}
+
+function wrapTarget(target: Client | Transaction): DbExecutor {
+  return {
+    prepare(sql: string): PreparedStatement {
+      return {
+        async get<T = Record<string, unknown>>(...args: unknown[]): Promise<T | undefined> {
+          const rs = await target.execute({ sql, args: toInArgs(args) });
+          if (!rs.rows || rs.rows.length === 0) return undefined;
+          return rowToObject<T>(rs.columns, rs.rows[0]);
+        },
+        async all<T = Record<string, unknown>>(...args: unknown[]): Promise<T[]> {
+          const rs = await target.execute({ sql, args: toInArgs(args) });
+          return rs.rows.map((r) => rowToObject<T>(rs.columns, r));
+        },
+        async run(...args: unknown[]): Promise<RunResult> {
+          const rs = await target.execute({ sql, args: toInArgs(args) });
+          return {
+            changes: rs.rowsAffected,
+            lastInsertRowid: rs.lastInsertRowid ?? 0n,
+          };
+        },
+      };
+    },
+    async exec(sql: string): Promise<void> {
+      await target.executeMultiple(sql);
+    },
+  };
+}
+
+function getOrCreateClient(): Client {
+  if (clientInstance) return clientInstance;
+
+  if (env.tursoDatabaseUrl) {
+    clientInstance = createClient({
+      url: env.tursoDatabaseUrl,
+      authToken: env.tursoAuthToken || undefined,
+    });
+    return clientInstance;
+  }
+
+  const rawDbPath = (process.env.DB_PATH || '').trim();
+  if (rawDbPath === ':memory:') {
+    clientInstance = createClient({ url: ':memory:' });
+    return clientInstance;
+  }
+
+  const resolvedPath = rawDbPath ? path.resolve(process.cwd(), rawDbPath) : env.dbPath;
+  const dir = path.dirname(resolvedPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  dbInstance = new DatabaseSync(env.dbPath);
-  dbInstance.exec('PRAGMA journal_mode = WAL;');
-  dbInstance.exec('PRAGMA foreign_keys = ON;');
-  initSchema(dbInstance);
-  return dbInstance;
+  clientInstance = createClient({
+    url: pathToFileURL(resolvedPath).href,
+    timeout: 5000,
+  });
+  return clientInstance;
 }
 
-export function initSchema(db: DatabaseSync): void {
-  db.exec(`
+export function getDb(): DbExecutor {
+  const activeTx = txStorage.getStore();
+  if (activeTx) return activeTx;
+  return wrapTarget(getOrCreateClient());
+}
+
+export async function initDatabase(): Promise<DbExecutor> {
+  if (!initializedPromise) {
+    initializedPromise = (async () => {
+      const client = getOrCreateClient();
+      const db = wrapTarget(client);
+      if (client.protocol === 'file') {
+        await db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      } else {
+        await db.exec('PRAGMA foreign_keys = ON;');
+      }
+      await initSchema(db);
+      return db;
+    })().catch((err) => {
+      initializedPromise = null;
+      throw err;
+    });
+  }
+  return initializedPromise;
+}
+
+export async function withTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
+  const existingTx = txStorage.getStore();
+  if (existingTx) {
+    return fn(existingTx);
+  }
+
+  const client = getOrCreateClient();
+  const rawTx = await client.transaction('write');
+  const wrappedTx = wrapTarget(rawTx);
+  try {
+    const result = await txStorage.run(wrappedTx, () => fn(wrappedTx));
+    await rawTx.commit();
+    return result;
+  } catch (err) {
+    try {
+      await rawTx.rollback();
+    } catch {
+      // Ignore rollback error if transaction was already closed/aborted
+    }
+    throw err;
+  } finally {
+    rawTx.close();
+  }
+}
+
+export function closeDb(): void {
+  if (clientInstance) {
+    clientInstance.close();
+    clientInstance = null;
+  }
+  initializedPromise = null;
+}
+
+export async function initSchema(db: DbExecutor): Promise<void> {
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS profiles (
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
@@ -320,12 +463,20 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
   `);
 
+  const [uiTable, habitCols, goalCols, settingsCols, notifCols, profileCols] = await Promise.all([
+    db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_integrations'")
+      .get<{ sql: string }>(),
+    db.prepare("PRAGMA table_info('habits')").all<{ name: string }>(),
+    db.prepare("PRAGMA table_info('goals')").all<{ name: string }>(),
+    db.prepare("PRAGMA table_info('user_settings')").all<{ name: string }>(),
+    db.prepare("PRAGMA table_info('notifications')").all<{ name: string }>(),
+    db.prepare("PRAGMA table_info('profiles')").all<{ name: string }>(),
+  ]);
+
   // Migrate legacy user_integrations CHECK constraint if needed to support MESSENGER & ZALO
-  const uiTable = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_integrations'")
-    .get() as { sql: string } | undefined;
   if (uiTable && !uiTable.sql.includes("'ZALO'")) {
-    db.exec(`
+    await db.exec(`
       PRAGMA foreign_keys = OFF;
       CREATE TABLE user_integrations_new (
         id TEXT PRIMARY KEY,
@@ -347,63 +498,58 @@ export function initSchema(db: DatabaseSync): void {
   }
 
   // Add habit_time & last_reminded_date columns to existing habits table if missing
-  const habitCols = db.prepare("PRAGMA table_info('habits')").all() as Array<{ name: string }>;
   if (!habitCols.some((c) => c.name === 'habit_time')) {
-    db.exec("ALTER TABLE habits ADD COLUMN habit_time TEXT NOT NULL DEFAULT '08:00';");
+    await db.exec("ALTER TABLE habits ADD COLUMN habit_time TEXT NOT NULL DEFAULT '08:00';");
   }
   if (!habitCols.some((c) => c.name === 'last_reminded_date')) {
-    db.exec('ALTER TABLE habits ADD COLUMN last_reminded_date TEXT;');
+    await db.exec('ALTER TABLE habits ADD COLUMN last_reminded_date TEXT;');
   }
 
   // Add target_time & summary_sent_at columns to existing goals table if missing
-  const goalCols = db.prepare("PRAGMA table_info('goals')").all() as Array<{ name: string }>;
   if (!goalCols.some((c) => c.name === 'target_time')) {
-    db.exec('ALTER TABLE goals ADD COLUMN target_time TEXT;');
+    await db.exec('ALTER TABLE goals ADD COLUMN target_time TEXT;');
   }
   if (!goalCols.some((c) => c.name === 'summary_sent_at')) {
-    db.exec('ALTER TABLE goals ADD COLUMN summary_sent_at TEXT;');
+    await db.exec('ALTER TABLE goals ADD COLUMN summary_sent_at TEXT;');
   }
 
   // Add daily_summary_last_sent_date and font_size to user_settings if missing
-  const settingsCols = db.prepare("PRAGMA table_info('user_settings')").all() as Array<{ name: string }>;
   if (!settingsCols.some((c) => c.name === 'daily_summary_last_sent_date')) {
-    db.exec('ALTER TABLE user_settings ADD COLUMN daily_summary_last_sent_date TEXT;');
+    await db.exec('ALTER TABLE user_settings ADD COLUMN daily_summary_last_sent_date TEXT;');
   }
   if (!settingsCols.some((c) => c.name === 'font_size')) {
-    db.exec("ALTER TABLE user_settings ADD COLUMN font_size TEXT NOT NULL DEFAULT 'NORMAL';");
+    await db.exec("ALTER TABLE user_settings ADD COLUMN font_size TEXT NOT NULL DEFAULT 'NORMAL';");
   }
 
   // Add Telegram action expiry & message tracking columns to notifications if missing
-  const notifCols = db.prepare("PRAGMA table_info('notifications')").all() as Array<{ name: string }>;
-  const addNotifCol = (col: string, def: string) => {
+  const addNotifCol = async (col: string, def: string) => {
     if (!notifCols.some((c) => c.name === col)) {
-      db.exec(`ALTER TABLE notifications ADD COLUMN ${col} ${def};`);
+      await db.exec(`ALTER TABLE notifications ADD COLUMN ${col} ${def};`);
     }
   };
-  addNotifCol('habit_id', 'TEXT');
-  addNotifCol('action_log_date', 'TEXT');
-  addNotifCol('external_chat_id', 'TEXT');
-  addNotifCol('external_message_id', 'INTEGER');
-  addNotifCol('external_is_photo', 'INTEGER NOT NULL DEFAULT 0');
-  addNotifCol('action_expires_at', 'TEXT');
-  addNotifCol('action_resolved_at', 'TEXT');
+  await addNotifCol('habit_id', 'TEXT');
+  await addNotifCol('action_log_date', 'TEXT');
+  await addNotifCol('external_chat_id', 'TEXT');
+  await addNotifCol('external_message_id', 'INTEGER');
+  await addNotifCol('external_is_photo', 'INTEGER NOT NULL DEFAULT 0');
+  await addNotifCol('action_expires_at', 'TEXT');
+  await addNotifCol('action_resolved_at', 'TEXT');
 
-  const profileCols = db.prepare("PRAGMA table_info('profiles')").all() as Array<{ name: string }>;
   if (!profileCols.some((c) => c.name === 'needs_password_setup')) {
-    db.exec('ALTER TABLE profiles ADD COLUMN needs_password_setup INTEGER NOT NULL DEFAULT 0;');
+    await db.exec('ALTER TABLE profiles ADD COLUMN needs_password_setup INTEGER NOT NULL DEFAULT 0;');
   }
   if (!profileCols.some((c) => c.name === 'auth_provider')) {
-    db.exec("ALTER TABLE profiles ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'LOCAL';");
-    db.exec('ALTER TABLE profiles ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
-    db.exec(
+    await db.exec("ALTER TABLE profiles ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'LOCAL';");
+    await db.exec('ALTER TABLE profiles ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
+    await db.exec(
       "UPDATE profiles SET auth_provider = 'GOOGLE', has_password = 0 WHERE avatar_url LIKE 'https://lh3.googleusercontent.com/%';"
     );
   } else if (!profileCols.some((c) => c.name === 'has_password')) {
-    db.exec('ALTER TABLE profiles ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
+    await db.exec('ALTER TABLE profiles ADD COLUMN has_password INTEGER NOT NULL DEFAULT 1;');
   }
   if (!profileCols.some((c) => c.name === 'deleted_at')) {
-    db.exec('ALTER TABLE profiles ADD COLUMN deleted_at TEXT;');
-    db.exec(
+    await db.exec('ALTER TABLE profiles ADD COLUMN deleted_at TEXT;');
+    await db.exec(
       `UPDATE profiles
        SET deleted_at = COALESCE(locked_at, updated_at)
        WHERE status = 'LOCKED'

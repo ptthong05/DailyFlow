@@ -18,11 +18,11 @@ import type { NotificationChannel } from '../types/index.js';
 let schedulerTimer: NodeJS.Timeout | null = null;
 let isRunning = false;
 
-function getNumericSystemSetting(key: string, fallback: number): number {
+async function getNumericSystemSetting(key: string, fallback: number): Promise<number> {
   const db = getDb();
-  const row = db.prepare('SELECT setting_value FROM system_settings WHERE setting_key = ?').get(key) as
-    | { setting_value: string }
-    | undefined;
+  const row = await db
+    .prepare('SELECT setting_value FROM system_settings WHERE setting_key = ?')
+    .get<{ setting_value: string }>(key);
   if (!row) return fallback;
   const parsed = Number(JSON.parse(row.setting_value));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -42,10 +42,12 @@ export async function runSchedulerTick(): Promise<{
   const logId = newId();
   const startedAt = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO scheduler_logs (id, started_at, processed_count, success_count, failed_count, status)
-     VALUES (?, ?, 0, 0, 0, 'RUNNING')`
-  ).run(logId, startedAt);
+  await db
+    .prepare(
+      `INSERT INTO scheduler_logs (id, started_at, processed_count, success_count, failed_count, status)
+       VALUES (?, ?, 0, 0, 0, 'RUNNING')`
+    )
+    .run(logId, startedAt);
 
   let processed = 0;
   let success = 0;
@@ -54,12 +56,14 @@ export async function runSchedulerTick(): Promise<{
   try {
     const now = new Date();
     const nowIso = now.toISOString();
-    const maxRetries = getNumericSystemSetting('max_notification_retries', 3);
-    const graceMinutes = getNumericSystemSetting('missed_job_grace_minutes', 60);
+    const [maxRetries, graceMinutes] = await Promise.all([
+      getNumericSystemSetting('max_notification_retries', 3),
+      getNumericSystemSetting('missed_job_grace_minutes', 60),
+    ]);
     const lockUntilIso = new Date(now.getTime() + 120000).toISOString();
 
     // 1. Mark overdue occurrences (BR-35, BR-36) and bump sync for affected users
-    const overdueUsers = db
+    const overdueUsers = await db
       .prepare(
         `SELECT DISTINCT s.user_id
          FROM schedule_occurrences o
@@ -68,23 +72,25 @@ export async function runSchedulerTick(): Promise<{
            AND COALESCE(o.end_at, o.start_at) < ?
            AND s.deleted_at IS NULL`
       )
-      .all(nowIso) as Array<{ user_id: string }>;
+      .all<{ user_id: string }>(nowIso);
 
     if (overdueUsers.length > 0) {
-      db.prepare(
-        `UPDATE schedule_occurrences
-         SET status = 'OVERDUE'
-         WHERE status = 'PENDING'
-           AND COALESCE(end_at, start_at) < ?
-           AND schedule_id IN (SELECT id FROM schedules WHERE deleted_at IS NULL)`
-      ).run(nowIso);
+      await db
+        .prepare(
+          `UPDATE schedule_occurrences
+           SET status = 'OVERDUE'
+           WHERE status = 'PENDING'
+             AND COALESCE(end_at, start_at) < ?
+             AND schedule_id IN (SELECT id FROM schedules WHERE deleted_at IS NULL)`
+        )
+        .run(nowIso);
       for (const u of overdueUsers) {
         bumpUserSync(u.user_id);
       }
     }
 
     // 2. Fetch due notification jobs that are not locked
-    const dueJobs = db
+    const dueJobs = await db
       .prepare(
         `SELECT j.*, o.start_at as occ_start_at, o.end_at as occ_end_at, o.status as occ_status,
                 o.title_override, s.title as schedule_title, s.all_day, s.user_id,
@@ -102,29 +108,29 @@ export async function runSchedulerTick(): Promise<{
            AND s.deleted_at IS NULL
          LIMIT 50`
       )
-      .all(nowIso, nowIso, nowIso) as Array<{
-      id: string;
-      occurrence_id: string;
-      reminder_id: string;
-      scheduled_at: string;
-      retry_count: number;
-      occ_start_at: string;
-      occ_end_at: string | null;
-      occ_status: string;
-      title_override: string | null;
-      schedule_title: string;
-      all_day: number;
-      user_id: string;
-      minutes_before: number;
-      channel: NotificationChannel;
-      reminder_enabled: number;
-      user_status: string;
-      user_full_name: string | null;
-    }>;
+      .all<{
+        id: string;
+        occurrence_id: string;
+        reminder_id: string;
+        scheduled_at: string;
+        retry_count: number;
+        occ_start_at: string;
+        occ_end_at: string | null;
+        occ_status: string;
+        title_override: string | null;
+        schedule_title: string;
+        all_day: number;
+        user_id: string;
+        minutes_before: number;
+        channel: NotificationChannel;
+        reminder_enabled: number;
+        user_status: string;
+        user_full_name: string | null;
+      }>(nowIso, nowIso, nowIso);
 
     for (const job of dueJobs) {
       // Atomic optimistic lock per UC-13 step 4 & BR-18
-      const lockRes = db
+      const lockRes = await db
         .prepare(
           `UPDATE notification_jobs
            SET status = 'PROCESSING', locked_until = ?
@@ -137,16 +143,18 @@ export async function runSchedulerTick(): Promise<{
 
       // Check skip conditions: locked user (BR-30), completed/cancelled (BR-13, BR-14), disabled reminder
       if (job.user_status === 'LOCKED' || ['COMPLETED', 'CANCELLED'].includes(job.occ_status) || !job.reminder_enabled) {
-        db.prepare(`UPDATE notification_jobs SET status = 'SKIPPED', locked_until = NULL WHERE id = ?`).run(job.id);
+        await db.prepare(`UPDATE notification_jobs SET status = 'SKIPPED', locked_until = NULL WHERE id = ?`).run(job.id);
         continue;
       }
 
       // BR-37: Missed jobs past grace window expire instead of spamming stale alerts
       const ageMinutes = (now.getTime() - new Date(job.scheduled_at).getTime()) / 60000;
       if (ageMinutes > graceMinutes) {
-        db.prepare(
-          `UPDATE notification_jobs SET status = 'EXPIRED', locked_until = NULL, last_error = 'Quá thời hạn gửi hợp lệ' WHERE id = ?`
-        ).run(job.id);
+        await db
+          .prepare(
+            `UPDATE notification_jobs SET status = 'EXPIRED', locked_until = NULL, last_error = 'Quá thời hạn gửi hợp lệ' WHERE id = ?`
+          )
+          .run(job.id);
         continue;
       }
 
@@ -197,7 +205,7 @@ export async function runSchedulerTick(): Promise<{
       const actionExpiresAt = new Date(new Date(job.occ_start_at).getTime() + 15 * 60_000).toISOString();
       const chartPng =
         job.channel === 'TELEGRAM'
-          ? renderScheduleReminderChart({
+          ? await renderScheduleReminderChart({
               userId: job.user_id,
               taskTitle,
               timeRange,
@@ -218,22 +226,28 @@ export async function runSchedulerTick(): Promise<{
 
       if (dispatchRes.success) {
         success++;
-        db.prepare(
-          `UPDATE notification_jobs SET status = 'SENT', sent_at = ?, locked_until = NULL, last_error = NULL WHERE id = ?`
-        ).run(new Date().toISOString(), job.id);
+        await db
+          .prepare(
+            `UPDATE notification_jobs SET status = 'SENT', sent_at = ?, locked_until = NULL, last_error = NULL WHERE id = ?`
+          )
+          .run(new Date().toISOString(), job.id);
         bumpUserSync(job.user_id);
       } else {
         const nextRetryCount = job.retry_count + 1;
         if (dispatchRes.transientError && nextRetryCount <= maxRetries) {
           const nextRetryAt = new Date(Date.now() + nextRetryCount * 60000).toISOString();
-          db.prepare(
-            `UPDATE notification_jobs SET status = 'RETRY', retry_count = ?, next_retry_at = ?, locked_until = NULL, last_error = ? WHERE id = ?`
-          ).run(nextRetryCount, nextRetryAt, dispatchRes.error || 'Lỗi tạm thời', job.id);
+          await db
+            .prepare(
+              `UPDATE notification_jobs SET status = 'RETRY', retry_count = ?, next_retry_at = ?, locked_until = NULL, last_error = ? WHERE id = ?`
+            )
+            .run(nextRetryCount, nextRetryAt, dispatchRes.error || 'Lỗi tạm thời', job.id);
         } else {
           failed++;
-          db.prepare(
-            `UPDATE notification_jobs SET status = 'FAILED', retry_count = ?, locked_until = NULL, last_error = ? WHERE id = ?`
-          ).run(nextRetryCount, dispatchRes.error || 'Gửi thông báo thất bại', job.id);
+          await db
+            .prepare(
+              `UPDATE notification_jobs SET status = 'FAILED', retry_count = ?, locked_until = NULL, last_error = ? WHERE id = ?`
+            )
+            .run(nextRetryCount, dispatchRes.error || 'Gửi thông báo thất bại', job.id);
         }
       }
     }
@@ -255,16 +269,18 @@ export async function runSchedulerTick(): Promise<{
 
     await processExpiredActionButtons(now);
 
-    db.prepare(
-      `UPDATE scheduler_logs
-       SET finished_at = ?, processed_count = ?, success_count = ?, failed_count = ?, status = 'SUCCESS'
-       WHERE id = ?`
-    ).run(new Date().toISOString(), processed, success, failed, logId);
+    await db
+      .prepare(
+        `UPDATE scheduler_logs
+         SET finished_at = ?, processed_count = ?, success_count = ?, failed_count = ?, status = 'SUCCESS'
+         WHERE id = ?`
+      )
+      .run(new Date().toISOString(), processed, success, failed, logId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Scheduler error';
-    db.prepare(
-      `UPDATE scheduler_logs SET finished_at = ?, status = 'FAILED', error_message = ? WHERE id = ?`
-    ).run(new Date().toISOString(), msg, logId);
+    await db
+      .prepare(`UPDATE scheduler_logs SET finished_at = ?, status = 'FAILED', error_message = ? WHERE id = ?`)
+      .run(new Date().toISOString(), msg, logId);
   } finally {
     isRunning = false;
   }
@@ -272,11 +288,11 @@ export async function runSchedulerTick(): Promise<{
   return { processed, success, failed };
 }
 
-function getConnectedChannels(userId: string): NotificationChannel[] {
+async function getConnectedChannels(userId: string): Promise<NotificationChannel[]> {
   const db = getDb();
-  const integrations = db
+  const integrations = await db
     .prepare("SELECT provider FROM user_integrations WHERE user_id = ? AND status = 'CONNECTED'")
-    .all(userId) as Array<{ provider: NotificationChannel }>;
+    .all<{ provider: NotificationChannel }>(userId);
   const targetChannels: NotificationChannel[] = ['IN_APP'];
   for (const integ of integrations) {
     if (!targetChannels.includes(integ.provider)) {
@@ -296,7 +312,7 @@ export async function processDueHabitReminders(now = new Date()): Promise<{
   let success = 0;
   let failed = 0;
 
-  const habits = db
+  const habits = await db
     .prepare(
       `SELECT h.id, h.user_id, h.name, h.habit_time, h.start_date, h.last_reminded_date,
               p.full_name, COALESCE(us.default_reminder, 5) as default_reminder, COALESCE(us.timezone, 'Asia/Ho_Chi_Minh') as timezone
@@ -307,17 +323,17 @@ export async function processDueHabitReminders(now = new Date()): Promise<{
          AND p.status = 'ACTIVE'
          AND p.role = 'USER'`
     )
-    .all() as Array<{
-    id: string;
-    user_id: string;
-    name: string;
-    habit_time: string;
-    start_date: string;
-    last_reminded_date: string | null;
-    full_name: string | null;
-    default_reminder: number;
-    timezone: string;
-  }>;
+    .all<{
+      id: string;
+      user_id: string;
+      name: string;
+      habit_time: string;
+      start_date: string;
+      last_reminded_date: string | null;
+      full_name: string | null;
+      default_reminder: number;
+      timezone: string;
+    }>();
 
   for (const h of habits) {
     const tz = h.timezone || 'Asia/Ho_Chi_Minh';
@@ -335,7 +351,7 @@ export async function processDueHabitReminders(now = new Date()): Promise<{
     if (todayStr < h.start_date || h.last_reminded_date === todayStr) continue;
 
     // Skip if already checked in today
-    const doneToday = db.prepare('SELECT id FROM habit_logs WHERE habit_id = ? AND log_date = ?').get(h.id, todayStr);
+    const doneToday = await db.prepare('SELECT id FROM habit_logs WHERE habit_id = ? AND log_date = ?').get(h.id, todayStr);
     if (doneToday) continue;
 
     const [hH, hM] = (h.habit_time || '08:00').split(':').map(Number);
@@ -349,7 +365,7 @@ export async function processDueHabitReminders(now = new Date()): Promise<{
 
     if (curMin < remindAtMin || curMin > Math.min(23 * 60 + 59, habitMin + 5)) continue;
 
-    const claim = db
+    const claim = await db
       .prepare('UPDATE habits SET last_reminded_date = ? WHERE id = ? AND (last_reminded_date IS NULL OR last_reminded_date != ?)')
       .run(todayStr, h.id, todayStr);
     if (claim.changes === 0) continue;
@@ -373,12 +389,12 @@ export async function processDueHabitReminders(now = new Date()): Promise<{
 
     const habitStartIso = new Date(`${todayStr}T${h.habit_time || '08:00'}:00+07:00`).toISOString();
     const actionExpiresAt = new Date(new Date(habitStartIso).getTime() + 15 * 60_000).toISOString();
-    const channels = getConnectedChannels(h.user_id);
+    const channels = await getConnectedChannels(h.user_id);
     for (const channel of channels) {
       processed++;
       const chartPng =
         channel === 'TELEGRAM'
-          ? renderHabitReminderChart({
+          ? await renderHabitReminderChart({
               habitId: h.id,
               habitName: h.name,
               habitTime: h.habit_time,
@@ -454,7 +470,7 @@ export async function processDueGoalSummaries(now = new Date()): Promise<{
   let success = 0;
   let failed = 0;
 
-  const goals = db
+  const goals = await db
     .prepare(
       `SELECT g.*, p.full_name, COALESCE(us.timezone, 'Asia/Ho_Chi_Minh') as timezone
        FROM goals g
@@ -465,19 +481,19 @@ export async function processDueGoalSummaries(now = new Date()): Promise<{
          AND p.status = 'ACTIVE'
          AND p.role = 'USER'`
     )
-    .all() as Array<{
-    id: string;
-    user_id: string;
-    title: string;
-    period_type: 'WEEKLY' | 'MONTHLY' | 'YEARLY';
-    target_value: number;
-    current_value: number;
-    unit: string;
-    target_date: string;
-    target_time: string | null;
-    timezone: string;
-    full_name: string | null;
-  }>;
+    .all<{
+      id: string;
+      user_id: string;
+      title: string;
+      period_type: 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+      target_value: number;
+      current_value: number;
+      unit: string;
+      target_date: string;
+      target_time: string | null;
+      timezone: string;
+      full_name: string | null;
+    }>();
 
   for (const g of goals) {
     const tz = g.timezone || 'Asia/Ho_Chi_Minh';
@@ -500,7 +516,7 @@ export async function processDueGoalSummaries(now = new Date()): Promise<{
     }
 
     const nowIso = now.toISOString();
-    const claim = db
+    const claim = await db
       .prepare('UPDATE goals SET summary_sent_at = ? WHERE id = ? AND summary_sent_at IS NULL')
       .run(nowIso, g.id);
     if (claim.changes === 0) continue;
@@ -529,7 +545,7 @@ export async function processDueGoalSummaries(now = new Date()): Promise<{
       `Còn thiếu: ${remainingStr}`,
     ].join('\n');
 
-    const channels = getConnectedChannels(g.user_id);
+    const channels = await getConnectedChannels(g.user_id);
     for (const channel of channels) {
       processed++;
       const chartPng =
@@ -565,7 +581,7 @@ export async function processDueGoalSummaries(now = new Date()): Promise<{
 export async function processExpiredActionButtons(now = new Date()): Promise<number> {
   const db = getDb();
   const nowIso = now.toISOString();
-  const expiredRows = db
+  const expiredRows = await db
     .prepare(
       `SELECT id, user_id, occurrence_id, habit_id, action_log_date, title, message, channel,
               external_chat_id, external_message_id, external_is_photo
@@ -575,33 +591,33 @@ export async function processExpiredActionButtons(now = new Date()): Promise<num
          AND action_expires_at <= ?
        LIMIT 100`
     )
-    .all(nowIso) as Array<{
-    id: string;
-    user_id: string;
-    occurrence_id: string | null;
-    habit_id: string | null;
-    action_log_date: string | null;
-    title: string;
-    message: string;
-    channel: string;
-    external_chat_id: string | null;
-    external_message_id: number | null;
-    external_is_photo: number;
-  }>;
+    .all<{
+      id: string;
+      user_id: string;
+      occurrence_id: string | null;
+      habit_id: string | null;
+      action_log_date: string | null;
+      title: string;
+      message: string;
+      channel: string;
+      external_chat_id: string | null;
+      external_message_id: number | null;
+      external_is_photo: number;
+    }>(nowIso);
 
   let expiredCount = 0;
 
   for (const n of expiredRows) {
     let alreadyCompleted = false;
     if (n.occurrence_id) {
-      const occ = db
+      const occ = await db
         .prepare('SELECT status FROM schedule_occurrences WHERE id = ?')
-        .get(n.occurrence_id) as { status: string } | undefined;
+        .get<{ status: string }>(n.occurrence_id);
       if (!occ || occ.status === 'COMPLETED' || occ.status === 'CANCELLED') {
         alreadyCompleted = true;
       }
     } else if (n.habit_id && n.action_log_date) {
-      const log = db
+      const log = await db
         .prepare('SELECT id FROM habit_logs WHERE habit_id = ? AND log_date = ?')
         .get(n.habit_id, n.action_log_date);
       if (log) {
@@ -610,10 +626,9 @@ export async function processExpiredActionButtons(now = new Date()): Promise<num
     }
 
     if (alreadyCompleted) {
-      db.prepare('UPDATE notifications SET action_resolved_at = ? WHERE id = ? AND action_resolved_at IS NULL').run(
-        nowIso,
-        n.id
-      );
+      await db
+        .prepare('UPDATE notifications SET action_resolved_at = ? WHERE id = ? AND action_resolved_at IS NULL')
+        .run(nowIso, n.id);
       continue;
     }
 
@@ -621,7 +636,7 @@ export async function processExpiredActionButtons(now = new Date()): Promise<num
       ? n.message
       : `${n.message}\n\n⏰ Chưa hoàn thành`;
 
-    const claim = db
+    const claim = await db
       .prepare(
         `UPDATE notifications
          SET action_resolved_at = ?, message = ?
@@ -661,7 +676,7 @@ export async function processDueDailySummaries(now = new Date()): Promise<{
   let success = 0;
   let failed = 0;
 
-  const users = db
+  const users = await db
     .prepare(
       `SELECT us.user_id, us.daily_summary_time, us.daily_summary_last_sent_date, us.timezone,
               p.full_name
@@ -672,13 +687,13 @@ export async function processDueDailySummaries(now = new Date()): Promise<{
          AND p.status = 'ACTIVE'
          AND p.role = 'USER'`
     )
-    .all() as Array<{
-    user_id: string;
-    daily_summary_time: string;
-    daily_summary_last_sent_date: string | null;
-    timezone: string | null;
-    full_name: string | null;
-  }>;
+    .all<{
+      user_id: string;
+      daily_summary_time: string;
+      daily_summary_last_sent_date: string | null;
+      timezone: string | null;
+      full_name: string | null;
+    }>();
 
   for (const user of users) {
     const tz = user.timezone || 'Asia/Ho_Chi_Minh';
@@ -718,7 +733,7 @@ export async function processDueDailySummaries(now = new Date()): Promise<{
     const curMin = cH * 60 + cM;
     if (curMin < targetMin || curMin > targetMin + 5) continue;
 
-    const claim = db
+    const claim = await db
       .prepare(
         `UPDATE user_settings
          SET daily_summary_last_sent_date = ?
@@ -730,7 +745,7 @@ export async function processDueDailySummaries(now = new Date()): Promise<{
 
     const windowStartIso = new Date(now.getTime() - 36 * 3600_000).toISOString();
     const windowEndIso = new Date(now.getTime() + 36 * 3600_000).toISOString();
-    const rawTasks = db
+    const rawTasks = await db
       .prepare(
         `SELECT COALESCE(o.title_override, s.title) as title, o.start_at, o.status
          FROM schedule_occurrences o
@@ -742,11 +757,11 @@ export async function processDueDailySummaries(now = new Date()): Promise<{
            AND o.start_at <= ?
          ORDER BY o.start_at ASC`
       )
-      .all(user.user_id, windowStartIso, windowEndIso) as Array<{
-      title: string;
-      start_at: string;
-      status: string;
-    }>;
+      .all<{
+        title: string;
+        start_at: string;
+        status: string;
+      }>(user.user_id, windowStartIso, windowEndIso);
 
     const todayTasks = rawTasks.filter((t) => {
       const d = new Intl.DateTimeFormat('en-CA', {
@@ -790,16 +805,7 @@ export async function processDueDailySummaries(now = new Date()): Promise<{
       footer,
     ].join('\n');
 
-    const integrations = db
-      .prepare("SELECT provider FROM user_integrations WHERE user_id = ? AND status = 'CONNECTED'")
-      .all(user.user_id) as Array<{ provider: NotificationChannel }>;
-
-    const targetChannels: NotificationChannel[] = ['IN_APP'];
-    for (const integ of integrations) {
-      if (!targetChannels.includes(integ.provider)) {
-        targetChannels.push(integ.provider);
-      }
-    }
+    const targetChannels = await getConnectedChannels(user.user_id);
 
     for (const channel of targetChannels) {
       processed++;

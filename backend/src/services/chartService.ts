@@ -53,11 +53,11 @@ function getTodayDateStr(tz = 'Asia/Ho_Chi_Minh'): string {
   }).format(new Date());
 }
 
-function getUserTodayStats(userId: string) {
+async function getUserTodayStats(userId: string) {
   const db = getDb();
-  const settings = db.prepare('SELECT timezone FROM user_settings WHERE user_id = ?').get(userId) as
-    | { timezone?: string }
-    | undefined;
+  const settings = await db
+    .prepare('SELECT timezone FROM user_settings WHERE user_id = ?')
+    .get<{ timezone?: string }>(userId);
   const tz = settings?.timezone || 'Asia/Ho_Chi_Minh';
   const todayStr = getTodayDateStr(tz);
 
@@ -65,7 +65,7 @@ function getUserTodayStats(userId: string) {
   const winStart = new Date(now.getTime() - 36 * 3600_000).toISOString();
   const winEnd = new Date(now.getTime() + 36 * 3600_000).toISOString();
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT o.start_at, o.status
        FROM schedule_occurrences o
@@ -73,7 +73,7 @@ function getUserTodayStats(userId: string) {
        WHERE s.user_id = ? AND s.deleted_at IS NULL AND o.status != 'CANCELLED'
          AND o.start_at >= ? AND o.start_at <= ?`
     )
-    .all(userId, winStart, winEnd) as Array<{ start_at: string; status: string }>;
+    .all<{ start_at: string; status: string }>(userId, winStart, winEnd);
 
   const todayRows = rows.filter((r) => {
     const d = new Intl.DateTimeFormat('en-CA', {
@@ -93,11 +93,11 @@ function getUserTodayStats(userId: string) {
   return { total, completed, pending, overdue, pct, todayStr, tz };
 }
 
-function getHabitWeekSeries(habitId: string, tz = 'Asia/Ho_Chi_Minh') {
+async function getHabitWeekSeries(habitId: string, tz = 'Asia/Ho_Chi_Minh') {
   const db = getDb();
-  const logs = db
+  const logs = await db
     .prepare('SELECT log_date FROM habit_logs WHERE habit_id = ? ORDER BY log_date DESC LIMIT 30')
-    .all(habitId) as Array<{ log_date: string }>;
+    .all<{ log_date: string }>(habitId);
   const logSet = new Set(logs.map((l) => l.log_date));
   const dayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
   const series: Array<{ label: string; done: boolean; isToday: boolean }> = [];
@@ -116,13 +116,13 @@ function getHabitWeekSeries(habitId: string, tz = 'Asia/Ho_Chi_Minh') {
   return { series, streak: logs.length };
 }
 
-export function renderScheduleReminderChart(params: {
+export async function renderScheduleReminderChart(params: {
   userId: string;
   taskTitle: string;
   timeRange: string;
   leadText: string;
-}): Buffer {
-  const stats = getUserTodayStats(params.userId);
+}): Promise<Buffer> {
+  const stats = await getUserTodayStats(params.userId);
   const maxVal = Math.max(1, stats.total, stats.completed, stats.pending, stats.overdue);
 
   const bars = [
@@ -188,14 +188,14 @@ export function renderScheduleReminderChart(params: {
   return svgToPng(svg);
 }
 
-export function renderHabitReminderChart(params: {
+export async function renderHabitReminderChart(params: {
   habitId: string;
   habitName: string;
   habitTime: string;
   leadText: string;
   tz?: string;
-}): Buffer {
-  const { series, streak } = getHabitWeekSeries(params.habitId, params.tz || 'Asia/Ho_Chi_Minh');
+}): Promise<Buffer> {
+  const { series, streak } = await getHabitWeekSeries(params.habitId, params.tz || 'Asia/Ho_Chi_Minh');
 
   const barsSvg = series
     .map((item, idx) => {
@@ -385,12 +385,12 @@ export function renderGoalSummaryChart(params: {
   return svgToPng(svg);
 }
 
-export function renderOverviewChart(params: {
+export async function renderOverviewChart(params: {
   userId: string;
   headline: string;
   subtitle: string;
-}): Buffer {
-  const stats = getUserTodayStats(params.userId);
+}): Promise<Buffer> {
+  const stats = await getUserTodayStats(params.userId);
   return renderDailySummaryChart({
     dateFormatted: stats.todayStr.split('-').reverse().join('/'),
     displayName: truncate(params.headline, 24),

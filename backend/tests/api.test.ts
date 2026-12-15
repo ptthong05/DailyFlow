@@ -19,7 +19,7 @@ process.env.SMTP_USER = TEST_SENDER_EMAIL;
 process.env.INITIAL_ADMIN_EMAIL = TEST_ADMIN_EMAIL;
 process.env.INITIAL_ADMIN_PASSWORD = TEST_ADMIN_PASS;
 
-const { getDb } = await import('../src/db/database.js');
+const { getDb, initDatabase, closeDb } = await import('../src/db/database.js');
 const { seedDatabase, seedDefaultCategoriesForUser } = await import('../src/db/seed.js');
 const { createApp } = await import('../src/app.js');
 const { processTelegramCallbackQuery } = await import('../src/routes/integration.routes.js');
@@ -38,18 +38,20 @@ let adminToken = '';
 
 beforeAll(async () => {
   if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath);
-  const db = getDb();
-  seedDatabase();
+  const db = await initDatabase();
+  await seedDatabase();
 
   // Seed ephemeral test-only user inside isolated test DB
   const uid = crypto.randomUUID();
   const nowIso = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO profiles (id, email, password_hash, full_name, avatar_url, role, status, email_verified, needs_password_setup, auth_provider, has_password, created_at, updated_at)
-     VALUES (?, ?, ?, 'Test User', NULL, 'USER', 'ACTIVE', 1, 0, 'LOCAL', 1, ?, ?)`
-  ).run(uid, TEST_USER_EMAIL, bcrypt.hashSync(TEST_USER_PASS, 10), nowIso, nowIso);
-  db.prepare('INSERT INTO user_settings (user_id, default_reminder) VALUES (?, 10)').run(uid);
-  seedDefaultCategoriesForUser(uid);
+  await db
+    .prepare(
+      `INSERT INTO profiles (id, email, password_hash, full_name, avatar_url, role, status, email_verified, needs_password_setup, auth_provider, has_password, created_at, updated_at)
+       VALUES (?, ?, ?, 'Test User', NULL, 'USER', 'ACTIVE', 1, 0, 'LOCAL', 1, ?, ?)`
+    )
+    .run(uid, TEST_USER_EMAIL, bcrypt.hashSync(TEST_USER_PASS, 10), nowIso, nowIso);
+  await db.prepare('INSERT INTO user_settings (user_id, default_reminder) VALUES (?, 10)').run(uid);
+  await seedDefaultCategoriesForUser(uid);
 
   const app = createApp();
   await new Promise<void>((resolve) => {
@@ -65,6 +67,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  closeDb();
 });
 
 describe('DailyFlow Backend SRS Verification', () => {
@@ -562,13 +565,15 @@ describe('DailyFlow Backend SRS Verification', () => {
       headers: { Authorization: `Bearer ${userToken}` },
     });
     const { profile } = (await meRes.json()) as { profile: { id: string } };
-    db.prepare(
-      `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
-       VALUES ('test-tg-sync', ?, 'TELEGRAM', '@syncuser', '99887766', 'CONNECTED', ?)
-       ON CONFLICT(user_id, provider) DO UPDATE SET
-         external_chat_id = excluded.external_chat_id,
-         status = 'CONNECTED'`
-    ).run(profile.id, new Date().toISOString());
+    await db
+      .prepare(
+        `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
+         VALUES ('test-tg-sync', ?, 'TELEGRAM', '@syncuser', '99887766', 'CONNECTED', ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET
+           external_chat_id = excluded.external_chat_id,
+           status = 'CONNECTED'`
+      )
+      .run(profile.id, new Date().toISOString());
 
     await processTelegramCallbackQuery({
       id: 'cb-test-complete',
@@ -922,17 +927,17 @@ describe('DailyFlow Backend SRS Verification', () => {
 
     // At 00:24 (before 15m deadline) -> must NOT mark Chưa hoàn thành
     await processExpiredActionButtons(new Date(`${todayStr}T00:24:59+07:00`));
-    let row = db
+    let row = (await db
       .prepare('SELECT message, action_resolved_at FROM notifications WHERE occurrence_id = ?')
-      .get(occId) as { message: string; action_resolved_at: string | null };
+      .get<{ message: string; action_resolved_at: string | null }>(occId))!;
     expect(row.action_resolved_at).toBeNull();
     expect(row.message).not.toContain('Chưa hoàn thành');
 
     // At 00:25:01 (after 15m deadline) -> marks Chưa hoàn thành
     await processExpiredActionButtons(new Date(`${todayStr}T00:25:01+07:00`));
-    row = db
+    row = (await db
       .prepare('SELECT message, action_resolved_at FROM notifications WHERE occurrence_id = ?')
-      .get(occId) as { message: string; action_resolved_at: string | null };
+      .get<{ message: string; action_resolved_at: string | null }>(occId))!;
     expect(row.action_resolved_at).not.toBeNull();
     expect(row.message).toContain('Chưa hoàn thành');
 
@@ -944,7 +949,9 @@ describe('DailyFlow Backend SRS Verification', () => {
         message: { chat: { id: '99887766' }, message_id: 202, text: 'Nhắc nhở' },
         data: `complete:${occId}`,
       });
-      const occ = db.prepare('SELECT status FROM schedule_occurrences WHERE id = ?').get(occId) as { status: string };
+      const occ = (await db
+        .prepare('SELECT status FROM schedule_occurrences WHERE id = ?')
+        .get<{ status: string }>(occId))!;
       expect(occ.status).not.toBe('COMPLETED');
     }
   });
@@ -960,19 +967,19 @@ describe('DailyFlow Backend SRS Verification', () => {
 
     const { getDb } = await import('../src/db/database.js');
     const db = getDb();
-    const userRow = db.prepare(`SELECT id FROM profiles WHERE role = 'USER' LIMIT 1`).get() as { id: string } | undefined;
+    const userRow = await db.prepare(`SELECT id FROM profiles WHERE role = 'USER' LIMIT 1`).get<{ id: string }>();
     const userId = userRow?.id ?? 'non-existent-user';
-    const habitRow = db.prepare(`SELECT id FROM habits LIMIT 1`).get() as { id: string } | undefined;
+    const habitRow = await db.prepare(`SELECT id FROM habits LIMIT 1`).get<{ id: string }>();
     const habitId = habitRow?.id ?? 'non-existent-habit';
 
     const buffers = [
-      renderScheduleReminderChart({
+      await renderScheduleReminderChart({
         userId,
         taskTitle: 'Học tiếng Anh TOEIC',
         timeRange: '09:00 – 10:30',
         leadText: 'Còn 5 phút nữa bắt đầu',
       }),
-      renderHabitReminderChart({
+      await renderHabitReminderChart({
         habitId,
         habitName: 'Uống 2L nước',
         habitTime: '09:40',
@@ -996,7 +1003,7 @@ describe('DailyFlow Backend SRS Verification', () => {
         actualStr: '4 giờ',
         remainingStr: '1 giờ',
       }),
-      renderOverviewChart({
+      await renderOverviewChart({
         userId,
         headline: 'Kiểm tra kết nối Telegram',
         subtitle: 'Thông báo thử nghiệm từ DailyFlow',
@@ -1240,7 +1247,7 @@ describe('DailyFlow Backend SRS Verification', () => {
     // Google user with has_password = 0 can create password via setup-password
     const { getDb } = await import('../src/db/database.js');
     const db = getDb();
-    db.prepare("UPDATE profiles SET auth_provider = 'GOOGLE', has_password = 0 WHERE email = ?").run('newuser@example.com');
+    await db.prepare("UPDATE profiles SET auth_provider = 'GOOGLE', has_password = 0 WHERE email = ?").run('newuser@example.com');
 
     const mismatchSetup = await fetch(`${baseUrl}/auth/setup-password`, {
       method: 'POST',
@@ -1480,9 +1487,9 @@ describe('DailyFlow Backend SRS Verification', () => {
 
     const { getDb } = await import('../src/db/database.js');
     const db = getDb();
-    const jobAfterPost = db
+    const jobAfterPost = await db
       .prepare("SELECT status FROM notification_jobs WHERE reminder_id = ? AND status = 'PENDING'")
-      .get(reminder.id) as { status: string } | undefined;
+      .get<{ status: string }>(reminder.id);
     expect(jobAfterPost?.status).toBe('PENDING');
 
     // Disabling reminder via PUT /reminders/:id skips job; re-enabling sets it back to PENDING
@@ -1492,9 +1499,9 @@ describe('DailyFlow Backend SRS Verification', () => {
       body: JSON.stringify({ is_enabled: false }),
     });
     expect(disableRemRes.status).toBe(200);
-    const jobAfterDisable = db
+    const jobAfterDisable = await db
       .prepare('SELECT status FROM notification_jobs WHERE reminder_id = ?')
-      .get(reminder.id) as { status: string } | undefined;
+      .get<{ status: string }>(reminder.id);
     expect(jobAfterDisable?.status).toBe('SKIPPED');
 
     const enableRemRes = await fetch(`${baseUrl}/reminders/${reminder.id}`, {
@@ -1503,9 +1510,9 @@ describe('DailyFlow Backend SRS Verification', () => {
       body: JSON.stringify({ is_enabled: true }),
     });
     expect(enableRemRes.status).toBe(200);
-    const jobAfterEnable = db
+    const jobAfterEnable = await db
       .prepare('SELECT status FROM notification_jobs WHERE reminder_id = ?')
-      .get(reminder.id) as { status: string } | undefined;
+      .get<{ status: string }>(reminder.id);
     expect(jobAfterEnable?.status).toBe('PENDING');
 
     // Deleting reminder cascades and cleans up notification_jobs
@@ -1514,9 +1521,9 @@ describe('DailyFlow Backend SRS Verification', () => {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     expect(delRemRes.status).toBe(200);
-    const jobAfterDel = db
+    const jobAfterDel = await db
       .prepare('SELECT status FROM notification_jobs WHERE reminder_id = ?')
-      .get(reminder.id) as { status: string } | undefined;
+      .get<{ status: string }>(reminder.id);
     expect(jobAfterDel).toBeUndefined();
 
     // 3. Focus session rejects foreign/non-existent occurrence_id with 404
@@ -1557,21 +1564,27 @@ describe('DailyFlow Backend SRS Verification', () => {
     const compOccId = 'occ-already-done-' + Date.now();
     const compSchedId = 'sched-already-done-' + Date.now();
     const nowIso = new Date().toISOString();
-    db.prepare(
-      'INSERT INTO schedules (id, user_id, title, start_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(compSchedId, user.id, 'Already Completed', oldStartIso, nowIso, nowIso);
-    db.prepare(
-      `INSERT INTO schedule_occurrences (id, schedule_id, original_start_at, start_at, status, completed_at, created_at)
-       VALUES (?, ?, ?, ?, 'COMPLETED', ?, ?)`
-    ).run(compOccId, compSchedId, oldStartIso, oldStartIso, nowIso, nowIso);
-    db.prepare(
-      `INSERT OR REPLACE INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
-       VALUES (?, ?, 'TELEGRAM', 'tg-sync-test', '99887766', 'CONNECTED', ?)`
-    ).run('integ-sync-test', user.id, nowIso);
-    db.prepare(
-      `INSERT INTO notifications (id, user_id, occurrence_id, title, message, channel, status, is_read, created_at)
-       VALUES (?, ?, ?, 'Nhắc việc', 'Nội dung gốc', 'TELEGRAM', 'SENT', 0, ?)`
-    ).run('notif-already-done', user.id, compOccId, nowIso);
+    await db
+      .prepare('INSERT INTO schedules (id, user_id, title, start_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(compSchedId, user.id, 'Already Completed', oldStartIso, nowIso, nowIso);
+    await db
+      .prepare(
+        `INSERT INTO schedule_occurrences (id, schedule_id, original_start_at, start_at, status, completed_at, created_at)
+         VALUES (?, ?, ?, ?, 'COMPLETED', ?, ?)`
+      )
+      .run(compOccId, compSchedId, oldStartIso, oldStartIso, nowIso, nowIso);
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
+         VALUES (?, ?, 'TELEGRAM', 'tg-sync-test', '99887766', 'CONNECTED', ?)`
+      )
+      .run('integ-sync-test', user.id, nowIso);
+    await db
+      .prepare(
+        `INSERT INTO notifications (id, user_id, occurrence_id, title, message, channel, status, is_read, created_at)
+         VALUES (?, ?, ?, 'Nhắc việc', 'Nội dung gốc', 'TELEGRAM', 'SENT', 0, ?)`
+      )
+      .run('notif-already-done', user.id, compOccId, nowIso);
 
     await processTelegramCallbackQuery({
       id: 'cb-already-done',
@@ -1579,9 +1592,9 @@ describe('DailyFlow Backend SRS Verification', () => {
       message: { chat: { id: '99887766' }, message_id: 1, text: 'Nội dung gốc' },
     });
 
-    const notifRow = db
+    const notifRow = (await db
       .prepare('SELECT message, action_resolved_at FROM notifications WHERE id = ?')
-      .get('notif-already-done') as { message: string; action_resolved_at: string | null };
+      .get<{ message: string; action_resolved_at: string | null }>('notif-already-done'))!;
     expect(notifRow.message).not.toContain('Chưa hoàn thành');
     expect(notifRow.action_resolved_at).not.toBeNull();
   });
@@ -1607,15 +1620,15 @@ describe('DailyFlow Backend SRS Verification', () => {
 
     const { getDb } = await import('../src/db/database.js');
     const db = getDb();
-    const row = db
+    const row = (await db
       .prepare("SELECT setting_value FROM system_settings WHERE setting_key = 'mail_sender_app_password'")
-      .get() as { setting_value: string };
+      .get<{ setting_value: string }>())!;
     const storedVal = JSON.parse(row.setting_value) as string;
     expect(storedVal.startsWith('enc:v1:')).toBe(true);
     expect(storedVal).not.toContain('abcdefghijklmnop');
 
     const { getMailConfig } = await import('../src/services/mailService.js');
-    expect(getMailConfig().appPassword).toBe('abcdefghijklmnop');
+    expect((await getMailConfig()).appPassword).toBe('abcdefghijklmnop');
 
     // Webhook secret validation rejects invalid token with 403
     const { env } = await import('../src/config/env.js');

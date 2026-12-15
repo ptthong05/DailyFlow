@@ -81,11 +81,11 @@ function getZaloIconPngBuffer(): Buffer {
   return cachedZaloIconPng;
 }
 
-function readSystemSetting(key: string): string | null {
+async function readSystemSetting(key: string): Promise<string | null> {
   const db = getDb();
-  const row = db.prepare('SELECT setting_value FROM system_settings WHERE setting_key = ?').get(key) as
-    | { setting_value: string }
-    | undefined;
+  const row = await db
+    .prepare('SELECT setting_value FROM system_settings WHERE setting_key = ?')
+    .get<{ setting_value: string }>(key);
   if (!row) return null;
   try {
     const val = JSON.parse(row.setting_value);
@@ -95,21 +95,21 @@ function readSystemSetting(key: string): string | null {
   }
 }
 
-function upsertSystemSetting(key: string, value: string, description: string, updatedBy?: string | null) {
+async function upsertSystemSetting(key: string, value: string, description: string, updatedBy?: string | null) {
   const db = getDb();
   const nowIso = new Date().toISOString();
   const valJson = JSON.stringify(value);
-  const existing = db.prepare('SELECT id FROM system_settings WHERE setting_key = ?').get(key) as
-    | { id: string }
-    | undefined;
+  const existing = await db.prepare('SELECT id FROM system_settings WHERE setting_key = ?').get<{ id: string }>(key);
   if (existing) {
-    db.prepare(
-      'UPDATE system_settings SET setting_value = ?, updated_by = ?, updated_at = ? WHERE setting_key = ?'
-    ).run(valJson, updatedBy || null, nowIso, key);
+    await db
+      .prepare('UPDATE system_settings SET setting_value = ?, updated_by = ?, updated_at = ? WHERE setting_key = ?')
+      .run(valJson, updatedBy || null, nowIso, key);
   } else {
-    db.prepare(
-      'INSERT INTO system_settings (id, setting_key, setting_value, description, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(newId(), key, valJson, description, updatedBy || null, nowIso);
+    await db
+      .prepare(
+        'INSERT INTO system_settings (id, setting_key, setting_value, description, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .run(newId(), key, valJson, description, updatedBy || null, nowIso);
   }
 }
 
@@ -117,10 +117,12 @@ function normalizeGoogleClientId(raw: string): string {
   return raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 }
 
-export function getMailConfig() {
-  const senderSetting = readSystemSetting(KEY_SENDER_EMAIL);
-  const passSetting = readSystemSetting(KEY_SENDER_APP_PASS);
-  const googleSetting = readSystemSetting(KEY_GOOGLE_CLIENT_ID);
+export async function getMailConfig() {
+  const [senderSetting, passSetting, googleSetting] = await Promise.all([
+    readSystemSetting(KEY_SENDER_EMAIL),
+    readSystemSetting(KEY_SENDER_APP_PASS),
+    readSystemSetting(KEY_GOOGLE_CLIENT_ID),
+  ]);
 
   const senderEmail = (senderSetting !== null ? senderSetting : env.smtpUser || '').trim();
   const rawAppPassword = (passSetting !== null ? decryptSecret(passSetting, getSettingsEncryptionKey()) : env.smtpPass || '').trim();
@@ -129,8 +131,8 @@ export function getMailConfig() {
   return { senderEmail, appPassword, googleClientId };
 }
 
-export function getMailConfigPublic() {
-  const { senderEmail, appPassword, googleClientId } = getMailConfig();
+export async function getMailConfigPublic() {
+  const { senderEmail, appPassword, googleClientId } = await getMailConfig();
   return {
     senderEmail,
     hasAppPassword: Boolean(appPassword),
@@ -138,13 +140,13 @@ export function getMailConfigPublic() {
   };
 }
 
-export function updateMailConfig(params: {
+export async function updateMailConfig(params: {
   senderEmail: string;
   appPassword?: string;
   googleClientId?: string;
   updatedBy: string;
 }) {
-  upsertSystemSetting(
+  await upsertSystemSetting(
     KEY_SENDER_EMAIL,
     params.senderEmail.trim().toLowerCase(),
     'Email người gửi mã xác nhận đăng ký và quên mật khẩu',
@@ -152,7 +154,7 @@ export function updateMailConfig(params: {
   );
   if (typeof params.appPassword === 'string' && params.appPassword.trim()) {
     const cleaned = params.appPassword.trim().replace(/\s+/g, '');
-    upsertSystemSetting(
+    await upsertSystemSetting(
       KEY_SENDER_APP_PASS,
       encryptSecret(cleaned, getSettingsEncryptionKey()),
       'Mật khẩu ứng dụng Gmail SMTP (mã hóa AES-256-GCM)',
@@ -160,7 +162,7 @@ export function updateMailConfig(params: {
     );
   }
   if (typeof params.googleClientId === 'string') {
-    upsertSystemSetting(
+    await upsertSystemSetting(
       KEY_GOOGLE_CLIENT_ID,
       normalizeGoogleClientId(params.googleClientId),
       'Google OAuth Client ID cho đăng nhập nhanh Google',
@@ -176,7 +178,7 @@ export async function sendMail(params: {
   text: string;
   attachLogo?: boolean;
 }): Promise<{ sent: boolean; senderEmail: string; error?: string }> {
-  const { senderEmail, appPassword } = getMailConfig();
+  const { senderEmail, appPassword } = await getMailConfig();
 
   if (env.nodeEnv === 'test') {
     return { sent: false, senderEmail, error: 'Chế độ kiểm thử không gửi SMTP ra ngoài.' };

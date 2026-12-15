@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { getDb } from '../db/database.js';
+import { getDb, withTransaction } from '../db/database.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { renderOverviewChart } from '../services/chartService.js';
@@ -38,7 +38,7 @@ function isDoneTextCommand(text: string): boolean {
   ].includes(norm);
 }
 
-function getActiveTelegramUser(chatId: string): { user_id: string } | undefined {
+async function getActiveTelegramUser(chatId: string): Promise<{ user_id: string } | undefined> {
   const db = getDb();
   return db
     .prepare(
@@ -51,15 +51,16 @@ function getActiveTelegramUser(chatId: string): { user_id: string } | undefined 
          AND p.status = 'ACTIVE'
          AND p.deleted_at IS NULL`
     )
-    .get(chatId) as { user_id: string } | undefined;
+    .get<{ user_id: string }>(chatId);
 }
 
-function resolveLatestPendingTargetForUser(userId: string):
+async function resolveLatestPendingTargetForUser(userId: string): Promise<
   | { kind: 'OCCURRENCE'; id: string; title: string }
   | { kind: 'HABIT'; habitId: string; logDate: string; title: string }
-  | null {
+  | null
+> {
   const db = getDb();
-  const latestNotif = db
+  const latestNotif = await db
     .prepare(
       `SELECT n.occurrence_id, n.habit_id, n.action_log_date
        FROM notifications n
@@ -68,14 +69,12 @@ function resolveLatestPendingTargetForUser(userId: string):
        ORDER BY n.created_at DESC
        LIMIT 1`
     )
-    .get(userId) as
-    | { occurrence_id: string | null; habit_id: string | null; action_log_date: string | null }
-    | undefined;
+    .get<{ occurrence_id: string | null; habit_id: string | null; action_log_date: string | null }>(userId);
 
   if (latestNotif?.habit_id) {
-    const habit = db
+    const habit = await db
       .prepare('SELECT id, name FROM habits WHERE id = ? AND user_id = ?')
-      .get(latestNotif.habit_id, userId) as { id: string; name: string } | undefined;
+      .get<{ id: string; name: string }>(latestNotif.habit_id, userId);
     if (habit) {
       const logDate =
         latestNotif.action_log_date ||
@@ -85,7 +84,7 @@ function resolveLatestPendingTargetForUser(userId: string):
           month: '2-digit',
           day: '2-digit',
         }).format(new Date());
-      const alreadyDone = db
+      const alreadyDone = await db
         .prepare('SELECT id FROM habit_logs WHERE habit_id = ? AND log_date = ?')
         .get(habit.id, logDate);
       if (!alreadyDone) {
@@ -94,27 +93,29 @@ function resolveLatestPendingTargetForUser(userId: string):
     }
   }
 
-  const occ = resolveLatestPendingOccurrenceForUser(userId);
+  const occ = await resolveLatestPendingOccurrenceForUser(userId);
   return occ ? { kind: 'OCCURRENCE', id: occ.id, title: occ.title } : null;
 }
 
-function skipPendingChannelJobs(userId: string, provider: 'TELEGRAM' | 'MESSENGER' | 'ZALO'): void {
+async function skipPendingChannelJobs(userId: string, provider: 'TELEGRAM' | 'MESSENGER' | 'ZALO'): Promise<void> {
   const db = getDb();
-  db.prepare(
-    `UPDATE notification_jobs
-     SET status = 'SKIPPED', last_error = 'Kênh thông báo đã hủy liên kết'
-     WHERE status IN ('PENDING', 'RETRY')
-       AND reminder_id IN (
-         SELECT r.id FROM reminders r
-         JOIN schedules s ON s.id = r.schedule_id
-         WHERE s.user_id = ? AND r.channel = ?
-       )`
-  ).run(userId, provider);
+  await db
+    .prepare(
+      `UPDATE notification_jobs
+       SET status = 'SKIPPED', last_error = 'Kênh thông báo đã hủy liên kết'
+       WHERE status IN ('PENDING', 'RETRY')
+         AND reminder_id IN (
+           SELECT r.id FROM reminders r
+           JOIN schedules s ON s.id = r.schedule_id
+           WHERE s.user_id = ? AND r.channel = ?
+         )`
+    )
+    .run(userId, provider);
 }
 
-function resolveLatestPendingOccurrenceForUser(userId: string): { id: string; title: string } | null {
+async function resolveLatestPendingOccurrenceForUser(userId: string): Promise<{ id: string; title: string } | null> {
   const db = getDb();
-  const fromNotif = db
+  const fromNotif = await db
     .prepare(
       `SELECT o.id, COALESCE(o.title_override, s.title) as title
        FROM notifications n
@@ -125,7 +126,7 @@ function resolveLatestPendingOccurrenceForUser(userId: string): { id: string; ti
        ORDER BY n.created_at DESC
        LIMIT 1`
     )
-    .get(userId, userId) as { id: string; title: string } | undefined;
+    .get<{ id: string; title: string }>(userId, userId);
   if (fromNotif) return fromNotif;
 
   const todayStr = new Intl.DateTimeFormat('en-CA', {
@@ -136,7 +137,7 @@ function resolveLatestPendingOccurrenceForUser(userId: string): { id: string; ti
   }).format(new Date());
   const dayEnd = new Date(`${todayStr}T23:59:59.999+07:00`).toISOString();
 
-  const fallback = db
+  const fallback = await db
     .prepare(
       `SELECT o.id, COALESCE(o.title_override, s.title) as title
        FROM schedule_occurrences o
@@ -147,24 +148,24 @@ function resolveLatestPendingOccurrenceForUser(userId: string): { id: string; ti
        ORDER BY o.start_at DESC
        LIMIT 1`
     )
-    .get(userId, dayEnd) as { id: string; title: string } | undefined;
+    .get<{ id: string; title: string }>(userId, dayEnd);
 
   return fallback || null;
 }
 
-function markOccurrenceCompletedFromChannel(
+async function markOccurrenceCompletedFromChannel(
   userId: string,
   occurrenceId: string
-): { success: boolean; title?: string; errorMessage?: string } {
+): Promise<{ success: boolean; title?: string; errorMessage?: string }> {
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare(
       `SELECT o.id, o.status, COALESCE(o.title_override, s.title) as title
        FROM schedule_occurrences o
        JOIN schedules s ON s.id = o.schedule_id
        WHERE o.id = ? AND s.user_id = ? AND s.deleted_at IS NULL`
     )
-    .get(occurrenceId, userId) as { id: string; status: string; title: string } | undefined;
+    .get<{ id: string; status: string; title: string }>(occurrenceId, userId);
 
   if (!row) {
     return { success: false, errorMessage: 'Không tìm thấy công việc này.' };
@@ -174,7 +175,7 @@ function markOccurrenceCompletedFromChannel(
   }
 
   try {
-    updateOccurrenceStatus(userId, occurrenceId, 'COMPLETED');
+    await updateOccurrenceStatus(userId, occurrenceId, 'COMPLETED');
     return { success: true, title: row.title };
   } catch (err) {
     return {
@@ -231,7 +232,7 @@ export async function processTelegramCallbackQuery(callbackQuery: {
 
   if (data.startsWith('complete_habit:')) {
     const [, habitId, logDate] = data.split(':');
-    const integ = getActiveTelegramUser(chatId);
+    const integ = await getActiveTelegramUser(chatId);
 
     if (!integ) {
       await callTelegramApi('answerCallbackQuery', {
@@ -242,9 +243,9 @@ export async function processTelegramCallbackQuery(callbackQuery: {
       return;
     }
 
-    const habit = db
+    const habit = await db
       .prepare('SELECT id, name, habit_time FROM habits WHERE id = ? AND user_id = ?')
-      .get(habitId, integ.user_id) as { id: string; name: string; habit_time: string } | undefined;
+      .get<{ id: string; name: string; habit_time: string }>(habitId, integ.user_id);
     if (!habit) {
       await callTelegramApi('answerCallbackQuery', {
         callback_query_id: callbackQuery.id,
@@ -261,14 +262,16 @@ export async function processTelegramCallbackQuery(callbackQuery: {
       );
 
     const nowIso = new Date().toISOString();
-    const existingLog = db
+    const existingLog = await db
       .prepare('SELECT id FROM habit_logs WHERE habit_id = ? AND log_date = ?')
       .get(habit.id, targetLogDate);
 
     if (existingLog) {
-      db.prepare(
-        'UPDATE notifications SET action_resolved_at = ? WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL'
-      ).run(nowIso, habit.id, targetLogDate);
+      await db
+        .prepare(
+          'UPDATE notifications SET action_resolved_at = ? WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL'
+        )
+        .run(nowIso, habit.id, targetLogDate);
       await callTelegramApi('answerCallbackQuery', {
         callback_query_id: callbackQuery.id,
         text: 'Thói quen này đã được hoàn thành!',
@@ -295,12 +298,14 @@ export async function processTelegramCallbackQuery(callbackQuery: {
 
     const habitStartMs = new Date(`${targetLogDate}T${habit.habit_time || '08:00'}:00+07:00`).getTime();
     if (Date.now() > habitStartMs + 15 * 60_000) {
-      db.prepare(
-        `UPDATE notifications
-         SET action_resolved_at = ?,
-             message = CASE WHEN message LIKE '%Chưa hoàn thành%' THEN message ELSE message || char(10) || char(10) || '⏰ Chưa hoàn thành' END
-         WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL`
-      ).run(nowIso, habit.id, targetLogDate);
+      await db
+        .prepare(
+          `UPDATE notifications
+           SET action_resolved_at = ?,
+               message = CASE WHEN message LIKE '%Chưa hoàn thành%' THEN message ELSE message || char(10) || char(10) || '⏰ Chưa hoàn thành' END
+           WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL`
+        )
+        .run(nowIso, habit.id, targetLogDate);
       bumpUserSync(integ.user_id);
 
       await callTelegramApi('answerCallbackQuery', {
@@ -320,13 +325,17 @@ export async function processTelegramCallbackQuery(callbackQuery: {
       return;
     }
 
-    db.prepare(
-      `INSERT OR IGNORE INTO habit_logs (id, habit_id, log_date, completed_at, status)
-       VALUES (?, ?, ?, ?, 'COMPLETED')`
-    ).run(newId(), habit.id, targetLogDate, nowIso);
-    db.prepare(
-      'UPDATE notifications SET action_resolved_at = ? WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL'
-    ).run(nowIso, habit.id, targetLogDate);
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO habit_logs (id, habit_id, log_date, completed_at, status)
+         VALUES (?, ?, ?, ?, 'COMPLETED')`
+      )
+      .run(newId(), habit.id, targetLogDate, nowIso);
+    await db
+      .prepare(
+        'UPDATE notifications SET action_resolved_at = ? WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL'
+      )
+      .run(nowIso, habit.id, targetLogDate);
     bumpUserSync(integ.user_id);
 
     await callTelegramApi('answerCallbackQuery', {
@@ -356,7 +365,7 @@ export async function processTelegramCallbackQuery(callbackQuery: {
 
   if (data.startsWith('complete:')) {
     const occurrenceId = data.slice('complete:'.length).trim();
-    const integ = getActiveTelegramUser(chatId);
+    const integ = await getActiveTelegramUser(chatId);
 
     if (!integ) {
       await callTelegramApi('answerCallbackQuery', {
@@ -367,19 +376,19 @@ export async function processTelegramCallbackQuery(callbackQuery: {
       return;
     }
 
-    const occRow = db
+    const occRow = await db
       .prepare(
         `SELECT o.start_at, o.status
          FROM schedule_occurrences o
          JOIN schedules s ON s.id = o.schedule_id
          WHERE o.id = ? AND s.user_id = ? AND s.deleted_at IS NULL`
       )
-      .get(occurrenceId, integ.user_id) as { start_at: string; status: string } | undefined;
+      .get<{ start_at: string; status: string }>(occurrenceId, integ.user_id);
 
     if (occRow?.status === 'COMPLETED') {
-      db.prepare(
-        'UPDATE notifications SET action_resolved_at = ? WHERE occurrence_id = ? AND action_resolved_at IS NULL'
-      ).run(new Date().toISOString(), occurrenceId);
+      await db
+        .prepare('UPDATE notifications SET action_resolved_at = ? WHERE occurrence_id = ? AND action_resolved_at IS NULL')
+        .run(new Date().toISOString(), occurrenceId);
       await callTelegramApi('answerCallbackQuery', {
         callback_query_id: callbackQuery.id,
         text: 'Công việc này đã được hoàn thành!',
@@ -406,12 +415,14 @@ export async function processTelegramCallbackQuery(callbackQuery: {
 
     if (occRow && Date.now() > new Date(occRow.start_at).getTime() + 15 * 60_000) {
       const nowIso = new Date().toISOString();
-      db.prepare(
-        `UPDATE notifications
-         SET action_resolved_at = ?,
-             message = CASE WHEN message LIKE '%Chưa hoàn thành%' THEN message ELSE message || char(10) || char(10) || '⏰ Chưa hoàn thành' END
-         WHERE occurrence_id = ? AND action_resolved_at IS NULL`
-      ).run(nowIso, occurrenceId);
+      await db
+        .prepare(
+          `UPDATE notifications
+           SET action_resolved_at = ?,
+               message = CASE WHEN message LIKE '%Chưa hoàn thành%' THEN message ELSE message || char(10) || char(10) || '⏰ Chưa hoàn thành' END
+           WHERE occurrence_id = ? AND action_resolved_at IS NULL`
+        )
+        .run(nowIso, occurrenceId);
       bumpUserSync(integ.user_id);
 
       await callTelegramApi('answerCallbackQuery', {
@@ -431,7 +442,7 @@ export async function processTelegramCallbackQuery(callbackQuery: {
       return;
     }
 
-    const result = markOccurrenceCompletedFromChannel(integ.user_id, occurrenceId);
+    const result = await markOccurrenceCompletedFromChannel(integ.user_id, occurrenceId);
     if (!result.success) {
       await callTelegramApi('answerCallbackQuery', {
         callback_query_id: callbackQuery.id,
@@ -441,9 +452,9 @@ export async function processTelegramCallbackQuery(callbackQuery: {
       return;
     }
 
-    db.prepare(
-      'UPDATE notifications SET action_resolved_at = ? WHERE occurrence_id = ? AND action_resolved_at IS NULL'
-    ).run(new Date().toISOString(), occurrenceId);
+    await db
+      .prepare('UPDATE notifications SET action_resolved_at = ? WHERE occurrence_id = ? AND action_resolved_at IS NULL')
+      .run(new Date().toISOString(), occurrenceId);
 
     await callTelegramApi('answerCallbackQuery', {
       callback_query_id: callbackQuery.id,
@@ -492,9 +503,9 @@ export async function processTelegramIncomingMessage(message: {
       return;
     }
 
-    const tokenRow = db
+    const tokenRow = await db
       .prepare("SELECT * FROM integration_link_tokens WHERE provider = 'TELEGRAM' AND token_hash = ? AND used_at IS NULL")
-      .get(hashToken(code.trim())) as { id: string; user_id: string; expires_at: string } | undefined;
+      .get<{ id: string; user_id: string; expires_at: string }>(hashToken(code.trim()));
 
     if (!tokenRow || new Date(tokenRow.expires_at) < new Date()) {
       await sendTelegramMessage(chatId, 'Mã liên kết không hợp lệ hoặc đã hết hạn.');
@@ -502,32 +513,29 @@ export async function processTelegramIncomingMessage(message: {
     }
 
     const nowIso = new Date().toISOString();
-    db.exec('BEGIN');
-    try {
-      db.prepare('UPDATE integration_link_tokens SET used_at = ? WHERE id = ?').run(nowIso, tokenRow.id);
-      db.prepare(
-        `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
-         VALUES (?, ?, 'TELEGRAM', ?, ?, 'CONNECTED', ?)
-         ON CONFLICT(user_id, provider) DO UPDATE SET
-           external_user_id = excluded.external_user_id,
-           external_chat_id = excluded.external_chat_id,
-           status = 'CONNECTED',
-           connected_at = excluded.connected_at`
-      ).run(newId(), tokenRow.user_id, telegramUser, chatId, nowIso);
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
+    await withTransaction(async (tx) => {
+      await tx.prepare('UPDATE integration_link_tokens SET used_at = ? WHERE id = ?').run(nowIso, tokenRow.id);
+      await tx
+        .prepare(
+          `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
+           VALUES (?, ?, 'TELEGRAM', ?, ?, 'CONNECTED', ?)
+           ON CONFLICT(user_id, provider) DO UPDATE SET
+             external_user_id = excluded.external_user_id,
+             external_chat_id = excluded.external_chat_id,
+             status = 'CONNECTED',
+             connected_at = excluded.connected_at`
+        )
+        .run(newId(), tokenRow.user_id, telegramUser, chatId, nowIso);
+    });
 
-    syncChannelRemindersForUpcomingSchedules(tokenRow.user_id, 'TELEGRAM');
+    await syncChannelRemindersForUpcomingSchedules(tokenRow.user_id, 'TELEGRAM');
     bumpUserSync(tokenRow.user_id);
     await sendTelegramMessage(chatId, 'Liên kết tài khoản DailyFlow thành công! Bạn sẽ nhận nhắc nhở qua Telegram tại đây.');
     return;
   }
 
   if (text === '/today' || text === '/tomorrow') {
-    const integ = getActiveTelegramUser(chatId);
+    const integ = await getActiveTelegramUser(chatId);
 
     if (!integ) {
       await sendTelegramMessage(chatId, 'Tài khoản chưa được liên kết với DailyFlow hoặc đã bị khóa.');
@@ -545,7 +553,7 @@ export async function processTelegramIncomingMessage(message: {
     const dayStart = new Date(`${dateStr}T00:00:00+07:00`).toISOString();
     const dayEnd = new Date(`${dateStr}T23:59:59.999+07:00`).toISOString();
 
-    const tasks = db
+    const tasks = await db
       .prepare(
         `SELECT COALESCE(o.title_override, s.title) as title, o.start_at, o.status
          FROM schedule_occurrences o
@@ -553,7 +561,7 @@ export async function processTelegramIncomingMessage(message: {
          WHERE s.user_id = ? AND s.deleted_at IS NULL AND o.start_at >= ? AND o.start_at <= ?
          ORDER BY o.start_at ASC`
       )
-      .all(integ.user_id, dayStart, dayEnd) as Array<{ title: string; start_at: string; status: string }>;
+      .all<{ title: string; start_at: string; status: string }>(integ.user_id, dayStart, dayEnd);
 
     if (tasks.length === 0) {
       await sendTelegramMessage(chatId, `Không có lịch trình nào cho ngày ${dateStr}.`);
@@ -573,14 +581,14 @@ export async function processTelegramIncomingMessage(message: {
   }
 
   if (isDoneTextCommand(text)) {
-    const integ = getActiveTelegramUser(chatId);
+    const integ = await getActiveTelegramUser(chatId);
 
     if (!integ) {
       await sendTelegramMessage(chatId, 'Tài khoản chưa được liên kết với DailyFlow hoặc đã bị khóa.');
       return;
     }
 
-    const target = resolveLatestPendingTargetForUser(integ.user_id);
+    const target = await resolveLatestPendingTargetForUser(integ.user_id);
     if (!target) {
       await sendTelegramMessage(chatId, 'Hiện không có công việc nào đang chờ hoàn thành.');
       return;
@@ -588,20 +596,24 @@ export async function processTelegramIncomingMessage(message: {
 
     if (target.kind === 'HABIT') {
       const nowIso = new Date().toISOString();
-      db.prepare(
-        `INSERT OR IGNORE INTO habit_logs (id, habit_id, log_date, completed_at, status)
-         VALUES (?, ?, ?, ?, 'COMPLETED')`
-      ).run(newId(), target.habitId, target.logDate, nowIso);
-      db.prepare(
-        'UPDATE notifications SET action_resolved_at = ? WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL'
-      ).run(nowIso, target.habitId, target.logDate);
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO habit_logs (id, habit_id, log_date, completed_at, status)
+           VALUES (?, ?, ?, ?, 'COMPLETED')`
+        )
+        .run(newId(), target.habitId, target.logDate, nowIso);
+      await db
+        .prepare(
+          'UPDATE notifications SET action_resolved_at = ? WHERE habit_id = ? AND action_log_date = ? AND action_resolved_at IS NULL'
+        )
+        .run(nowIso, target.habitId, target.logDate);
       bumpUserSync(integ.user_id);
       await syncCompletedActionToTelegram({ habitId: target.habitId, logDate: target.logDate });
       await sendTelegramMessage(chatId, `✅ Đã đánh dấu hoàn thành thói quen: <b>${escapeHtml(target.title)}</b>`);
       return;
     }
 
-    const result = markOccurrenceCompletedFromChannel(integ.user_id, target.id);
+    const result = await markOccurrenceCompletedFromChannel(integ.user_id, target.id);
     if (result.success) {
       await syncCompletedActionToTelegram({ occurrenceId: target.id });
       await sendTelegramMessage(chatId, `✅ Đã đánh dấu hoàn thành: <b>${escapeHtml(target.title)}</b>`);
@@ -621,34 +633,31 @@ async function tryLinkProviderByCode(
   const code = match[0].toUpperCase();
 
   const db = getDb();
-  const tokenRow = db
+  const tokenRow = await db
     .prepare('SELECT * FROM integration_link_tokens WHERE provider = ? AND token_hash = ? AND used_at IS NULL')
-    .get(provider, hashToken(code)) as { id: string; user_id: string; expires_at: string } | undefined;
+    .get<{ id: string; user_id: string; expires_at: string }>(provider, hashToken(code));
 
   if (!tokenRow || new Date(tokenRow.expires_at) < new Date()) {
     return false;
   }
 
   const nowIso = new Date().toISOString();
-  db.exec('BEGIN');
-  try {
-    db.prepare('UPDATE integration_link_tokens SET used_at = ? WHERE id = ?').run(nowIso, tokenRow.id);
-    db.prepare(
-      `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
-       VALUES (?, ?, ?, ?, ?, 'CONNECTED', ?)
-       ON CONFLICT(user_id, provider) DO UPDATE SET
-         external_user_id = excluded.external_user_id,
-         external_chat_id = excluded.external_chat_id,
-         status = 'CONNECTED',
-         connected_at = excluded.connected_at`
-    ).run(newId(), tokenRow.user_id, provider, externalId, externalId, nowIso);
-    db.exec('COMMIT');
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
+  await withTransaction(async (tx) => {
+    await tx.prepare('UPDATE integration_link_tokens SET used_at = ? WHERE id = ?').run(nowIso, tokenRow.id);
+    await tx
+      .prepare(
+        `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
+         VALUES (?, ?, ?, ?, ?, 'CONNECTED', ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET
+           external_user_id = excluded.external_user_id,
+           external_chat_id = excluded.external_chat_id,
+           status = 'CONNECTED',
+           connected_at = excluded.connected_at`
+      )
+      .run(newId(), tokenRow.user_id, provider, externalId, externalId, nowIso);
+  });
 
-  syncChannelRemindersForUpcomingSchedules(tokenRow.user_id, provider);
+  await syncChannelRemindersForUpcomingSchedules(tokenRow.user_id, provider);
   bumpUserSync(tokenRow.user_id);
   const okMsg = 'Liên kết DailyFlow thành công! Bạn sẽ nhận thông báo nhắc nhở tự động tại đây.';
   if (provider === 'MESSENGER') await sendMessengerMessage(externalId, okMsg);
@@ -717,25 +726,27 @@ router.post('/integrations/messenger/webhook', async (req, res, next) => {
         if (payload.startsWith('complete_habit:')) {
           const [, habitId, logDate] = payload.split(':');
           const db = getDb();
-          const integ = db
+          const integ = await db
             .prepare(
               "SELECT user_id FROM user_integrations WHERE provider = 'MESSENGER' AND (external_chat_id = ? OR external_user_id = ?) AND status = 'CONNECTED'"
             )
-            .get(senderPsid, senderPsid) as { user_id: string } | undefined;
+            .get<{ user_id: string }>(senderPsid, senderPsid);
           if (integ) {
-            const habit = db
+            const habit = await db
               .prepare('SELECT id, name FROM habits WHERE id = ? AND user_id = ?')
-              .get(habitId, integ.user_id) as { id: string; name: string } | undefined;
+              .get<{ id: string; name: string }>(habitId, integ.user_id);
             if (habit) {
               const targetLogDate =
                 logDate ||
                 new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(
                   new Date()
                 );
-              db.prepare(
-                `INSERT OR IGNORE INTO habit_logs (id, habit_id, log_date, completed_at, status)
-                 VALUES (?, ?, ?, ?, 'COMPLETED')`
-              ).run(newId(), habit.id, targetLogDate, new Date().toISOString());
+              await db
+                .prepare(
+                  `INSERT OR IGNORE INTO habit_logs (id, habit_id, log_date, completed_at, status)
+                   VALUES (?, ?, ?, ?, 'COMPLETED')`
+                )
+                .run(newId(), habit.id, targetLogDate, new Date().toISOString());
               bumpUserSync(integ.user_id);
               await sendMessengerMessage(senderPsid, `✅ Đã đánh dấu hoàn thành thói quen: ${habit.name}.`);
             }
@@ -746,13 +757,13 @@ router.post('/integrations/messenger/webhook', async (req, res, next) => {
         if (payload.startsWith('complete:')) {
           const occurrenceId = payload.slice('complete:'.length).trim();
           const db = getDb();
-          const integ = db
+          const integ = await db
             .prepare(
               "SELECT user_id FROM user_integrations WHERE provider = 'MESSENGER' AND (external_chat_id = ? OR external_user_id = ?) AND status = 'CONNECTED'"
             )
-            .get(senderPsid, senderPsid) as { user_id: string } | undefined;
+            .get<{ user_id: string }>(senderPsid, senderPsid);
           if (integ) {
-            const result = markOccurrenceCompletedFromChannel(integ.user_id, occurrenceId);
+            const result = await markOccurrenceCompletedFromChannel(integ.user_id, occurrenceId);
             await sendMessengerMessage(
               senderPsid,
               result.success
@@ -767,17 +778,17 @@ router.post('/integrations/messenger/webhook', async (req, res, next) => {
           const linked = await tryLinkProviderByCode('MESSENGER', senderPsid, text);
           if (!linked && isDoneTextCommand(text)) {
             const db = getDb();
-            const integ = db
+            const integ = await db
               .prepare(
                 "SELECT user_id FROM user_integrations WHERE provider = 'MESSENGER' AND (external_chat_id = ? OR external_user_id = ?) AND status = 'CONNECTED'"
               )
-              .get(senderPsid, senderPsid) as { user_id: string } | undefined;
+              .get<{ user_id: string }>(senderPsid, senderPsid);
             if (integ) {
-              const occ = resolveLatestPendingOccurrenceForUser(integ.user_id);
+              const occ = await resolveLatestPendingOccurrenceForUser(integ.user_id);
               if (!occ) {
                 await sendMessengerMessage(senderPsid, 'Hiện không có công việc nào đang chờ hoàn thành.');
               } else {
-                const result = markOccurrenceCompletedFromChannel(integ.user_id, occ.id);
+                const result = await markOccurrenceCompletedFromChannel(integ.user_id, occ.id);
                 await sendMessengerMessage(
                   senderPsid,
                   result.success
@@ -811,17 +822,17 @@ router.post('/integrations/zalo/webhook', async (req, res, next) => {
         const linked = await tryLinkProviderByCode('ZALO', senderId, text);
         if (!linked && isDoneTextCommand(text)) {
           const db = getDb();
-          const integ = db
+          const integ = await db
             .prepare(
               "SELECT user_id FROM user_integrations WHERE provider = 'ZALO' AND (external_chat_id = ? OR external_user_id = ?) AND status = 'CONNECTED'"
             )
-            .get(senderId, senderId) as { user_id: string } | undefined;
+            .get<{ user_id: string }>(senderId, senderId);
           if (integ) {
-            const occ = resolveLatestPendingOccurrenceForUser(integ.user_id);
+            const occ = await resolveLatestPendingOccurrenceForUser(integ.user_id);
             if (!occ) {
               await sendZaloMessage(senderId, 'Hiện không có công việc nào đang chờ hoàn thành.');
             } else {
-              const result = markOccurrenceCompletedFromChannel(integ.user_id, occ.id);
+              const result = await markOccurrenceCompletedFromChannel(integ.user_id, occ.id);
               await sendZaloMessage(
                 senderId,
                 result.success
@@ -842,41 +853,51 @@ router.post('/integrations/zalo/webhook', async (req, res, next) => {
 // Authenticated USER routes
 router.use('/integrations', authenticate, requireRole('USER'));
 
-router.get('/integrations', (req, res) => {
-  const db = getDb();
-  const integrations = db
-    .prepare('SELECT id, provider, external_user_id, external_chat_id, status, connected_at FROM user_integrations WHERE user_id = ?')
-    .all(req.user!.id);
-  res.json({
-    integrations,
-    botUsername: env.telegramBotUsername,
-    channelConfigured: {
-      TELEGRAM: Boolean(env.telegramBotToken),
-      MESSENGER: Boolean(env.messengerPageAccessToken),
-      ZALO: Boolean(env.zaloOaAccessToken),
-    },
-  });
+router.get('/integrations', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const integrations = await db
+      .prepare('SELECT id, provider, external_user_id, external_chat_id, status, connected_at FROM user_integrations WHERE user_id = ?')
+      .all(req.user!.id);
+    res.json({
+      integrations,
+      botUsername: env.telegramBotUsername,
+      channelConfigured: {
+        TELEGRAM: Boolean(env.telegramBotToken),
+        MESSENGER: Boolean(env.messengerPageAccessToken),
+        ZALO: Boolean(env.zaloOaAccessToken),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.post('/integrations/telegram/connect', (req, res) => {
-  const db = getDb();
-  const code = generateLinkCode();
-  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+router.post('/integrations/telegram/connect', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const code = generateLinkCode();
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
 
-  db.prepare(
-    `INSERT INTO integration_link_tokens (id, user_id, provider, token_hash, expires_at)
-     VALUES (?, ?, 'TELEGRAM', ?, ?)`
-  ).run(newId(), req.user!.id, hashToken(code), expiresAt);
+    await db
+      .prepare(
+        `INSERT INTO integration_link_tokens (id, user_id, provider, token_hash, expires_at)
+         VALUES (?, ?, 'TELEGRAM', ?, ?)`
+      )
+      .run(newId(), req.user!.id, hashToken(code), expiresAt);
 
-  res.json({
-    linkCode: code,
-    botUsername: env.telegramBotUsername,
-    deepLink: `https://t.me/${env.telegramBotUsername}?start=${code}`,
-    expiresAt,
-  });
+    res.json({
+      linkCode: code,
+      botUsername: env.telegramBotUsername,
+      deepLink: `https://t.me/${env.telegramBotUsername}?start=${code}`,
+      expiresAt,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.post('/integrations/telegram/verify-code', (req, res, next) => {
+router.post('/integrations/telegram/verify-code', async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -887,9 +908,9 @@ router.post('/integrations/telegram/verify-code', (req, res, next) => {
       .parse(req.body);
 
     const db = getDb();
-    const tokenRow = db
+    const tokenRow = await db
       .prepare("SELECT * FROM integration_link_tokens WHERE provider = 'TELEGRAM' AND token_hash = ? AND used_at IS NULL")
-      .get(hashToken(body.code.trim())) as { id: string; user_id: string; expires_at: string } | undefined;
+      .get<{ id: string; user_id: string; expires_at: string }>(hashToken(body.code.trim()));
 
     if (!tokenRow || tokenRow.user_id !== req.user!.id || new Date(tokenRow.expires_at) < new Date()) {
       throw new AppError('Mã liên kết không hợp lệ hoặc đã hết hạn.', 400);
@@ -899,27 +920,24 @@ router.post('/integrations/telegram/verify-code', (req, res, next) => {
     const extUser = body.username || req.user!.email;
     const extChat = body.chat_id || String(Math.floor(100000000 + Math.random() * 900000000));
 
-    db.exec('BEGIN');
-    try {
-      db.prepare('UPDATE integration_link_tokens SET used_at = ? WHERE id = ?').run(nowIso, tokenRow.id);
-      db.prepare(
-        `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
-         VALUES (?, ?, 'TELEGRAM', ?, ?, 'CONNECTED', ?)
-         ON CONFLICT(user_id, provider) DO UPDATE SET
-           external_user_id = excluded.external_user_id,
-           external_chat_id = excluded.external_chat_id,
-           status = 'CONNECTED',
-           connected_at = excluded.connected_at`
-      ).run(newId(), req.user!.id, extUser, extChat, nowIso);
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
+    await withTransaction(async (tx) => {
+      await tx.prepare('UPDATE integration_link_tokens SET used_at = ? WHERE id = ?').run(nowIso, tokenRow.id);
+      await tx
+        .prepare(
+          `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
+           VALUES (?, ?, 'TELEGRAM', ?, ?, 'CONNECTED', ?)
+           ON CONFLICT(user_id, provider) DO UPDATE SET
+             external_user_id = excluded.external_user_id,
+             external_chat_id = excluded.external_chat_id,
+             status = 'CONNECTED',
+             connected_at = excluded.connected_at`
+        )
+        .run(newId(), req.user!.id, extUser, extChat, nowIso);
+    });
 
-    syncChannelRemindersForUpcomingSchedules(req.user!.id, 'TELEGRAM');
+    await syncChannelRemindersForUpcomingSchedules(req.user!.id, 'TELEGRAM');
     bumpUserSync(req.user!.id);
-    const integration = db
+    const integration = await db
       .prepare("SELECT * FROM user_integrations WHERE user_id = ? AND provider = 'TELEGRAM'")
       .get(req.user!.id);
     res.json({ message: 'Liên kết Telegram thành công.', integration });
@@ -931,15 +949,15 @@ router.post('/integrations/telegram/verify-code', (req, res, next) => {
 router.post('/integrations/telegram/test', async (req, res, next) => {
   try {
     const db = getDb();
-    const integ = db
+    const integ = await db
       .prepare("SELECT external_chat_id, status FROM user_integrations WHERE user_id = ? AND provider = 'TELEGRAM'")
-      .get(req.user!.id) as { external_chat_id: string | null; status: string } | undefined;
+      .get<{ external_chat_id: string | null; status: string }>(req.user!.id);
 
     if (!integ || integ.status !== 'CONNECTED' || !integ.external_chat_id) {
       throw new AppError('Bạn chưa kết nối tài khoản Telegram.', 400);
     }
 
-    const testChart = renderOverviewChart({
+    const testChart = await renderOverviewChart({
       userId: req.user!.id,
       headline: 'DailyFlow – Thử nghiệm',
       subtitle: 'Kết nối Telegram thành công',
@@ -959,47 +977,61 @@ router.post('/integrations/telegram/test', async (req, res, next) => {
   }
 });
 
-router.delete('/integrations/telegram', (req, res) => {
-  const db = getDb();
-  skipPendingChannelJobs(req.user!.id, 'TELEGRAM');
-  db.prepare("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'TELEGRAM'").run(req.user!.id);
-  bumpUserSync(req.user!.id);
-  res.json({ message: 'Đã hủy liên kết Telegram.' });
+router.delete('/integrations/telegram', async (req, res, next) => {
+  try {
+    const db = getDb();
+    await skipPendingChannelJobs(req.user!.id, 'TELEGRAM');
+    await db.prepare("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'TELEGRAM'").run(req.user!.id);
+    bumpUserSync(req.user!.id);
+    res.json({ message: 'Đã hủy liên kết Telegram.' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Messenger Integration
-router.post('/integrations/messenger/link-code', (req, res) => {
-  const db = getDb();
-  const code = generateLinkCode();
-  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
-  db.prepare(
-    `INSERT INTO integration_link_tokens (id, user_id, provider, token_hash, expires_at)
-     VALUES (?, ?, 'MESSENGER', ?, ?)`
-  ).run(newId(), req.user!.id, hashToken(code), expiresAt);
-  res.json({ linkCode: code, expiresAt });
+router.post('/integrations/messenger/link-code', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const code = generateLinkCode();
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    await db
+      .prepare(
+        `INSERT INTO integration_link_tokens (id, user_id, provider, token_hash, expires_at)
+         VALUES (?, ?, 'MESSENGER', ?, ?)`
+      )
+      .run(newId(), req.user!.id, hashToken(code), expiresAt);
+    res.json({ linkCode: code, expiresAt });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.post('/integrations/messenger/connect', (req, res, next) => {
+router.post('/integrations/messenger/connect', async (req, res, next) => {
   try {
     const body = z.object({ external_user_id: z.string().min(2, 'Vui lòng nhập Messenger PSID') }).parse(req.body);
     const db = getDb();
     const nowIso = new Date().toISOString();
     const val = body.external_user_id.trim();
-    db.prepare(
-      `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
-       VALUES (?, ?, 'MESSENGER', ?, ?, 'CONNECTED', ?)
-       ON CONFLICT(user_id, provider) DO UPDATE SET
-         external_user_id = excluded.external_user_id,
-         external_chat_id = excluded.external_chat_id,
-         status = 'CONNECTED',
-         connected_at = excluded.connected_at`
-    ).run(newId(), req.user!.id, val, val, nowIso);
+    await db
+      .prepare(
+        `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
+         VALUES (?, ?, 'MESSENGER', ?, ?, 'CONNECTED', ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET
+           external_user_id = excluded.external_user_id,
+           external_chat_id = excluded.external_chat_id,
+           status = 'CONNECTED',
+           connected_at = excluded.connected_at`
+      )
+      .run(newId(), req.user!.id, val, val, nowIso);
 
-    syncChannelRemindersForUpcomingSchedules(req.user!.id, 'MESSENGER');
+    await syncChannelRemindersForUpcomingSchedules(req.user!.id, 'MESSENGER');
     bumpUserSync(req.user!.id);
     res.json({
       message: 'Đã lưu kết nối Facebook Messenger.',
-      integration: db.prepare("SELECT * FROM user_integrations WHERE user_id = ? AND provider = 'MESSENGER'").get(req.user!.id),
+      integration: await db
+        .prepare("SELECT * FROM user_integrations WHERE user_id = ? AND provider = 'MESSENGER'")
+        .get(req.user!.id),
     });
   } catch (err) {
     next(err);
@@ -1009,9 +1041,9 @@ router.post('/integrations/messenger/connect', (req, res, next) => {
 router.post('/integrations/messenger/test', async (req, res, next) => {
   try {
     const db = getDb();
-    const integ = db
+    const integ = await db
       .prepare("SELECT external_user_id, external_chat_id, status FROM user_integrations WHERE user_id = ? AND provider = 'MESSENGER'")
-      .get(req.user!.id) as { external_user_id: string; external_chat_id: string | null; status: string } | undefined;
+      .get<{ external_user_id: string; external_chat_id: string | null; status: string }>(req.user!.id);
     if (!integ || integ.status !== 'CONNECTED') {
       throw new AppError('Bạn chưa kết nối tài khoản Messenger.', 400);
     }
@@ -1030,47 +1062,61 @@ router.post('/integrations/messenger/test', async (req, res, next) => {
   }
 });
 
-router.delete('/integrations/messenger', (req, res) => {
-  const db = getDb();
-  skipPendingChannelJobs(req.user!.id, 'MESSENGER');
-  db.prepare("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'MESSENGER'").run(req.user!.id);
-  bumpUserSync(req.user!.id);
-  res.json({ message: 'Đã hủy liên kết Messenger.' });
+router.delete('/integrations/messenger', async (req, res, next) => {
+  try {
+    const db = getDb();
+    await skipPendingChannelJobs(req.user!.id, 'MESSENGER');
+    await db.prepare("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'MESSENGER'").run(req.user!.id);
+    bumpUserSync(req.user!.id);
+    res.json({ message: 'Đã hủy liên kết Messenger.' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Zalo OA Integration
-router.post('/integrations/zalo/link-code', (req, res) => {
-  const db = getDb();
-  const code = generateLinkCode();
-  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
-  db.prepare(
-    `INSERT INTO integration_link_tokens (id, user_id, provider, token_hash, expires_at)
-     VALUES (?, ?, 'ZALO', ?, ?)`
-  ).run(newId(), req.user!.id, hashToken(code), expiresAt);
-  res.json({ linkCode: code, expiresAt });
+router.post('/integrations/zalo/link-code', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const code = generateLinkCode();
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    await db
+      .prepare(
+        `INSERT INTO integration_link_tokens (id, user_id, provider, token_hash, expires_at)
+         VALUES (?, ?, 'ZALO', ?, ?)`
+      )
+      .run(newId(), req.user!.id, hashToken(code), expiresAt);
+    res.json({ linkCode: code, expiresAt });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.post('/integrations/zalo/connect', (req, res, next) => {
+router.post('/integrations/zalo/connect', async (req, res, next) => {
   try {
     const body = z.object({ external_user_id: z.string().min(2, 'Vui lòng nhập Zalo User ID') }).parse(req.body);
     const db = getDb();
     const nowIso = new Date().toISOString();
     const val = body.external_user_id.trim();
-    db.prepare(
-      `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
-       VALUES (?, ?, 'ZALO', ?, ?, 'CONNECTED', ?)
-       ON CONFLICT(user_id, provider) DO UPDATE SET
-         external_user_id = excluded.external_user_id,
-         external_chat_id = excluded.external_chat_id,
-         status = 'CONNECTED',
-         connected_at = excluded.connected_at`
-    ).run(newId(), req.user!.id, val, val, nowIso);
+    await db
+      .prepare(
+        `INSERT INTO user_integrations (id, user_id, provider, external_user_id, external_chat_id, status, connected_at)
+         VALUES (?, ?, 'ZALO', ?, ?, 'CONNECTED', ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET
+           external_user_id = excluded.external_user_id,
+           external_chat_id = excluded.external_chat_id,
+           status = 'CONNECTED',
+           connected_at = excluded.connected_at`
+      )
+      .run(newId(), req.user!.id, val, val, nowIso);
 
-    syncChannelRemindersForUpcomingSchedules(req.user!.id, 'ZALO');
+    await syncChannelRemindersForUpcomingSchedules(req.user!.id, 'ZALO');
     bumpUserSync(req.user!.id);
     res.json({
       message: 'Đã lưu kết nối Zalo OA.',
-      integration: db.prepare("SELECT * FROM user_integrations WHERE user_id = ? AND provider = 'ZALO'").get(req.user!.id),
+      integration: await db
+        .prepare("SELECT * FROM user_integrations WHERE user_id = ? AND provider = 'ZALO'")
+        .get(req.user!.id),
     });
   } catch (err) {
     next(err);
@@ -1080,9 +1126,9 @@ router.post('/integrations/zalo/connect', (req, res, next) => {
 router.post('/integrations/zalo/test', async (req, res, next) => {
   try {
     const db = getDb();
-    const integ = db
+    const integ = await db
       .prepare("SELECT external_user_id, external_chat_id, status FROM user_integrations WHERE user_id = ? AND provider = 'ZALO'")
-      .get(req.user!.id) as { external_user_id: string; external_chat_id: string | null; status: string } | undefined;
+      .get<{ external_user_id: string; external_chat_id: string | null; status: string }>(req.user!.id);
     if (!integ || integ.status !== 'CONNECTED') {
       throw new AppError('Bạn chưa kết nối tài khoản Zalo.', 400);
     }
@@ -1101,12 +1147,16 @@ router.post('/integrations/zalo/test', async (req, res, next) => {
   }
 });
 
-router.delete('/integrations/zalo', (req, res) => {
-  const db = getDb();
-  skipPendingChannelJobs(req.user!.id, 'ZALO');
-  db.prepare("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'ZALO'").run(req.user!.id);
-  bumpUserSync(req.user!.id);
-  res.json({ message: 'Đã hủy liên kết Zalo.' });
+router.delete('/integrations/zalo', async (req, res, next) => {
+  try {
+    const db = getDb();
+    await skipPendingChannelJobs(req.user!.id, 'ZALO');
+    await db.prepare("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'ZALO'").run(req.user!.id);
+    bumpUserSync(req.user!.id);
+    res.json({ message: 'Đã hủy liên kết Zalo.' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

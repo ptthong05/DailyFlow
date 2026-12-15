@@ -17,7 +17,7 @@ interface JwtPayload {
   role: UserRole;
 }
 
-export function authenticate(req: Request, res: Response, next: NextFunction): void {
+export async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Chưa xác thực. Vui lòng đăng nhập.' });
@@ -28,9 +28,11 @@ export function authenticate(req: Request, res: Response, next: NextFunction): v
   try {
     const decoded = jwt.verify(token, env.jwtSecret) as JwtPayload;
     const db = getDb();
-    const profile = db
+    const profile = await db
       .prepare('SELECT id, email, full_name, avatar_url, role, status, locked_reason FROM profiles WHERE id = ?')
-      .get(decoded.sub) as Pick<ProfileRow, 'id' | 'email' | 'full_name' | 'avatar_url' | 'role' | 'status' | 'locked_reason'> | undefined;
+      .get<Pick<ProfileRow, 'id' | 'email' | 'full_name' | 'avatar_url' | 'role' | 'status' | 'locked_reason'>>(
+        decoded.sub
+      );
 
     if (!profile) {
       res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ hoặc tài khoản không tồn tại.' });

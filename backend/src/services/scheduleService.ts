@@ -1,4 +1,4 @@
-import { getDb } from '../db/database.js';
+import { getDb, withTransaction } from '../db/database.js';
 import { newId } from '../utils/crypto.js';
 import { generateRecurrenceDates, subtractMinutesIso } from '../utils/date.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -32,18 +32,18 @@ export interface CreateScheduleInput {
   }>;
 }
 
-export function checkTimeConflicts(
+export async function checkTimeConflicts(
   userId: string,
   startAt: string,
   endAt: string | null,
   excludeScheduleId?: string
-): Array<{ id: string; title: string; start_at: string; end_at: string | null }> {
+): Promise<Array<{ id: string; title: string; start_at: string; end_at: string | null }>> {
   const db = getDb();
   const newStartMs = new Date(startAt).getTime();
   const newEndMs = endAt ? new Date(endAt).getTime() : newStartMs + 30 * 60_000;
   const effectiveEndIso = new Date(newEndMs).toISOString();
 
-  const candidates = db
+  const candidates = await db
     .prepare(
       `SELECT o.id, COALESCE(o.title_override, s.title) as title, o.start_at, o.end_at
        FROM schedule_occurrences o
@@ -56,12 +56,12 @@ export function checkTimeConflicts(
          AND o.start_at <= ?
        ORDER BY o.start_at ASC`
     )
-    .all(userId, excludeScheduleId || null, excludeScheduleId || null, effectiveEndIso) as Array<{
-    id: string;
-    title: string;
-    start_at: string;
-    end_at: string | null;
-  }>;
+    .all<{
+      id: string;
+      title: string;
+      start_at: string;
+      end_at: string | null;
+    }>(userId, excludeScheduleId || null, excludeScheduleId || null, effectiveEndIso);
 
   // Inclusive overlap check: if existing is 09:00 - 11:30, new task cannot start at 11:30 (must be >= 11:31)
   return candidates.filter((row) => {
@@ -71,12 +71,12 @@ export function checkTimeConflicts(
   });
 }
 
-export function findNextAvailableStartAt(
+export async function findNextAvailableStartAt(
   userId: string,
   startAt: string,
   endAt: string | null,
   excludeScheduleId?: string
-): string {
+): Promise<string> {
   const db = getDb();
   const baseStartMs = new Date(startAt).getTime();
   const durationMs = endAt ? Math.max(60_000, new Date(endAt).getTime() - baseStartMs) : 30 * 60_000;
@@ -84,7 +84,7 @@ export function findNextAvailableStartAt(
   const dayStartIso = new Date(`${localDate}T00:00:00+07:00`).toISOString();
   const dayEndIso = new Date(`${localDate}T23:59:59.999+07:00`).toISOString();
 
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT o.start_at, o.end_at
        FROM schedule_occurrences o
@@ -98,10 +98,10 @@ export function findNextAvailableStartAt(
          AND o.start_at <= ?
        ORDER BY o.start_at ASC`
     )
-    .all(userId, excludeScheduleId || null, excludeScheduleId || null, dayStartIso, dayEndIso) as Array<{
-    start_at: string;
-    end_at: string | null;
-  }>;
+    .all<{
+      start_at: string;
+      end_at: string | null;
+    }>(userId, excludeScheduleId || null, excludeScheduleId || null, dayStartIso, dayEndIso);
 
   let candidateStartMs = baseStartMs;
   for (const row of rows) {
@@ -116,11 +116,11 @@ export function findNextAvailableStartAt(
   return new Date(candidateStartMs).toISOString();
 }
 
-export function createJobsForOccurrence(
+export async function createJobsForOccurrence(
   occurrenceId: string,
   occStartAt: string,
   reminders: Array<{ id: string; minutes_before: number; is_enabled: number }>
-): void {
+): Promise<void> {
   const db = getDb();
   const now = new Date();
   const nowIso = now.toISOString();
@@ -147,7 +147,7 @@ export function createJobsForOccurrence(
     if (withinGrace || occMs >= now.getTime()) {
       const effectiveScheduledAt = rawMs < now.getTime() - 15 * 60000 ? nowIso : rawScheduledAt;
       const idempKey = `${occurrenceId}:${rem.id}:${effectiveScheduledAt}`;
-      insertJob.run(newId(), occurrenceId, rem.id, effectiveScheduledAt, idempKey, nowIso);
+      await insertJob.run(newId(), occurrenceId, rem.id, effectiveScheduledAt, idempKey, nowIso);
     }
   }
 }
@@ -162,7 +162,7 @@ function toVietnamDateStr(date: Date): string {
   }).format(date);
 }
 
-export function createScheduleWithOccurrences(input: CreateScheduleInput) {
+export async function createScheduleWithOccurrences(input: CreateScheduleInput) {
   const db = getDb();
   const nowIso = new Date().toISOString();
 
@@ -177,7 +177,7 @@ export function createScheduleWithOccurrences(input: CreateScheduleInput) {
   }
 
   if (input.categoryId) {
-    const cat = db
+    const cat = await db
       .prepare('SELECT id FROM categories WHERE id = ? AND user_id = ?')
       .get(input.categoryId, input.userId);
     if (!cat) {
@@ -200,7 +200,7 @@ export function createScheduleWithOccurrences(input: CreateScheduleInput) {
 
   if (!input.allDay) {
     for (const od of occDates) {
-      const conflicts = checkTimeConflicts(input.userId, od.startAt, od.endAt || null);
+      const conflicts = await checkTimeConflicts(input.userId, od.startAt, od.endAt || null);
       if (conflicts.length > 0) {
         throw new AppError('Phát hiện trùng thời gian với lịch trình khác.', 409, {
           code: 'SCHEDULE_CONFLICT',
@@ -213,43 +213,46 @@ export function createScheduleWithOccurrences(input: CreateScheduleInput) {
   const scheduleId = newId();
   const isRecurring = Boolean(input.recurrence);
 
-  db.exec('BEGIN');
-  try {
-    db.prepare(
-      `INSERT INTO schedules
-      (id, user_id, category_id, title, description, location, start_at, end_at, timezone, all_day, priority, is_recurring, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      scheduleId,
-      input.userId,
-      input.categoryId || null,
-      input.title.trim(),
-      input.description || null,
-      input.location || null,
-      input.startAt,
-      input.endAt || null,
-      input.timezone || 'Asia/Ho_Chi_Minh',
-      input.allDay ? 1 : 0,
-      input.priority || 'MEDIUM',
-      isRecurring ? 1 : 0,
-      nowIso,
-      nowIso
-    );
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        `INSERT INTO schedules
+        (id, user_id, category_id, title, description, location, start_at, end_at, timezone, all_day, priority, is_recurring, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        scheduleId,
+        input.userId,
+        input.categoryId || null,
+        input.title.trim(),
+        input.description || null,
+        input.location || null,
+        input.startAt,
+        input.endAt || null,
+        input.timezone || 'Asia/Ho_Chi_Minh',
+        input.allDay ? 1 : 0,
+        input.priority || 'MEDIUM',
+        isRecurring ? 1 : 0,
+        nowIso,
+        nowIso
+      );
 
     if (input.recurrence) {
-      db.prepare(
-        `INSERT INTO recurrence_rules (id, schedule_id, frequency, interval_value, days_of_week, day_of_month, until_date, occurrence_limit)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        newId(),
-        scheduleId,
-        input.recurrence.frequency,
-        input.recurrence.intervalValue || 1,
-        input.recurrence.daysOfWeek ? JSON.stringify(input.recurrence.daysOfWeek) : null,
-        input.recurrence.dayOfMonth || null,
-        input.recurrence.untilDate || null,
-        input.recurrence.occurrenceLimit || 30
-      );
+      await tx
+        .prepare(
+          `INSERT INTO recurrence_rules (id, schedule_id, frequency, interval_value, days_of_week, day_of_month, until_date, occurrence_limit)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          newId(),
+          scheduleId,
+          input.recurrence.frequency,
+          input.recurrence.intervalValue || 1,
+          input.recurrence.daysOfWeek ? JSON.stringify(input.recurrence.daysOfWeek) : null,
+          input.recurrence.dayOfMonth || null,
+          input.recurrence.untilDate || null,
+          input.recurrence.occurrenceLimit || 30
+        );
     }
 
     const reminderRows: Array<{ id: string; minutes_before: number; is_enabled: number }> = [];
@@ -258,59 +261,53 @@ export function createScheduleWithOccurrences(input: CreateScheduleInput) {
         ? input.reminders
         : [{ minutesBefore: 10, channel: 'IN_APP' as NotificationChannel, isEnabled: true }];
 
-    const insertRem = db.prepare(
+    const insertRem = tx.prepare(
       'INSERT INTO reminders (id, schedule_id, minutes_before, channel, is_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)'
     );
     for (const r of remindersInput) {
       const remId = newId();
       const enabled = r.isEnabled === false ? 0 : 1;
-      insertRem.run(remId, scheduleId, Math.max(0, r.minutesBefore), r.channel, enabled, nowIso);
+      await insertRem.run(remId, scheduleId, Math.max(0, r.minutesBefore), r.channel, enabled, nowIso);
       reminderRows.push({ id: remId, minutes_before: r.minutesBefore, is_enabled: enabled });
     }
 
-    const insertOcc = db.prepare(
+    const insertOcc = tx.prepare(
       `INSERT INTO schedule_occurrences
       (id, schedule_id, original_start_at, start_at, end_at, status, is_modified, created_at)
       VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?)`
     );
 
-    const createdOccurrences: string[] = [];
     for (const od of occDates) {
       const occId = newId();
-      insertOcc.run(occId, scheduleId, od.startAt, od.startAt, od.endAt, nowIso);
-      createJobsForOccurrence(occId, od.startAt, reminderRows);
-      createdOccurrences.push(occId);
+      await insertOcc.run(occId, scheduleId, od.startAt, od.startAt, od.endAt, nowIso);
+      await createJobsForOccurrence(occId, od.startAt, reminderRows);
     }
+  });
 
-    db.exec('COMMIT');
-    bumpUserSync(input.userId);
-    return getScheduleById(input.userId, scheduleId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  bumpUserSync(input.userId);
+  return getScheduleById(input.userId, scheduleId);
 }
 
-export function getScheduleById(userId: string, scheduleId: string) {
+export async function getScheduleById(userId: string, scheduleId: string) {
   const db = getDb();
-  const schedule = db
+  const schedule = await db
     .prepare(
       `SELECT s.*, c.name as category_name, c.color as category_color, c.icon as category_icon
        FROM schedules s
        LEFT JOIN categories c ON c.id = s.category_id
        WHERE s.id = ? AND s.user_id = ? AND s.deleted_at IS NULL`
     )
-    .get(scheduleId, userId) as Record<string, unknown> | undefined;
+    .get<Record<string, unknown>>(scheduleId, userId);
 
   if (!schedule) {
     throw new AppError('Không tìm thấy lịch trình.', 404);
   }
 
-  const recurrence = db.prepare('SELECT * FROM recurrence_rules WHERE schedule_id = ?').get(scheduleId);
-  const reminders = db.prepare('SELECT * FROM reminders WHERE schedule_id = ? ORDER BY minutes_before ASC').all(scheduleId);
-  const occurrences = db
-    .prepare('SELECT * FROM schedule_occurrences WHERE schedule_id = ? ORDER BY start_at ASC')
-    .all(scheduleId);
+  const [recurrence, reminders, occurrences] = await Promise.all([
+    db.prepare('SELECT * FROM recurrence_rules WHERE schedule_id = ?').get(scheduleId),
+    db.prepare('SELECT * FROM reminders WHERE schedule_id = ? ORDER BY minutes_before ASC').all(scheduleId),
+    db.prepare('SELECT * FROM schedule_occurrences WHERE schedule_id = ? ORDER BY start_at ASC').all(scheduleId),
+  ]);
 
   return {
     ...schedule,
@@ -322,20 +319,20 @@ export function getScheduleById(userId: string, scheduleId: string) {
   };
 }
 
-export function updateOccurrenceStatus(
+export async function updateOccurrenceStatus(
   userId: string,
   occurrenceId: string,
   status: OccurrenceStatus
 ) {
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare(
       `SELECT o.*, s.user_id
        FROM schedule_occurrences o
        JOIN schedules s ON s.id = o.schedule_id
        WHERE o.id = ? AND s.deleted_at IS NULL`
     )
-    .get(occurrenceId) as { id: string; user_id: string; start_at: string; status: OccurrenceStatus } | undefined;
+    .get<{ id: string; user_id: string; start_at: string; status: OccurrenceStatus }>(occurrenceId);
 
   if (!row || row.user_id !== userId) {
     throw new AppError('Không tìm thấy lịch trình hoặc không có quyền truy cập.', 404);
@@ -352,58 +349,53 @@ export function updateOccurrenceStatus(
   const nowIso = new Date().toISOString();
   const completedAt = status === 'COMPLETED' ? nowIso : null;
 
-  db.exec('BEGIN');
-  try {
-    db.prepare('UPDATE schedule_occurrences SET status = ?, completed_at = ? WHERE id = ?').run(
-      status,
-      completedAt,
-      occurrenceId
-    );
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare('UPDATE schedule_occurrences SET status = ?, completed_at = ? WHERE id = ?')
+      .run(status, completedAt, occurrenceId);
 
     if (status === 'COMPLETED' || status === 'CANCELLED') {
       // BR-13, BR-14: Cancel pending reminder jobs & resolve open action buttons
-      db.prepare(
-        `UPDATE notification_jobs SET status = 'SKIPPED' WHERE occurrence_id = ? AND status IN ('PENDING', 'RETRY')`
-      ).run(occurrenceId);
-      db.prepare(
-        'UPDATE notifications SET action_resolved_at = ? WHERE occurrence_id = ? AND action_resolved_at IS NULL'
-      ).run(nowIso, occurrenceId);
+      await tx
+        .prepare(
+          `UPDATE notification_jobs SET status = 'SKIPPED' WHERE occurrence_id = ? AND status IN ('PENDING', 'RETRY')`
+        )
+        .run(occurrenceId);
+      await tx
+        .prepare('UPDATE notifications SET action_resolved_at = ? WHERE occurrence_id = ? AND action_resolved_at IS NULL')
+        .run(nowIso, occurrenceId);
     } else if (status === 'PENDING') {
       // Re-enable valid future skipped jobs if restored
-      db.prepare(
-        `UPDATE notification_jobs SET status = 'PENDING'
-         WHERE occurrence_id = ? AND status = 'SKIPPED' AND scheduled_at >= ?`
-      ).run(occurrenceId, nowIso);
+      await tx
+        .prepare(
+          `UPDATE notification_jobs SET status = 'PENDING'
+           WHERE occurrence_id = ? AND status = 'SKIPPED' AND scheduled_at >= ?`
+        )
+        .run(occurrenceId, nowIso);
     }
-    db.exec('COMMIT');
-    bumpUserSync(userId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
+  bumpUserSync(userId);
 
   return db.prepare('SELECT * FROM schedule_occurrences WHERE id = ?').get(occurrenceId);
 }
 
-export function rescheduleOccurrence(
+export async function rescheduleOccurrence(
   userId: string,
   occurrenceId: string,
   startAt: string,
   endAt: string | null,
   titleOverride?: string,
-  confirmConflict = false
+  _confirmConflict = false
 ) {
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare(
       `SELECT o.*, s.user_id, s.id as sched_id, s.all_day
        FROM schedule_occurrences o
        JOIN schedules s ON s.id = o.schedule_id
        WHERE o.id = ? AND s.deleted_at IS NULL`
     )
-    .get(occurrenceId) as
-    | { id: string; user_id: string; sched_id: string; all_day: number; status: OccurrenceStatus }
-    | undefined;
+    .get<{ id: string; user_id: string; sched_id: string; all_day: number; status: OccurrenceStatus }>(occurrenceId);
 
   if (!row || row.user_id !== userId) {
     throw new AppError('Không tìm thấy lần thực hiện lịch trình.', 404);
@@ -418,7 +410,7 @@ export function rescheduleOccurrence(
   }
 
   if (!row.all_day) {
-    const conflicts = checkTimeConflicts(userId, startAt, endAt, row.sched_id);
+    const conflicts = await checkTimeConflicts(userId, startAt, endAt, row.sched_id);
     if (conflicts.length > 0) {
       throw new AppError('Phát hiện trùng thời gian với lịch trình khác.', 409, {
         code: 'SCHEDULE_CONFLICT',
@@ -429,38 +421,37 @@ export function rescheduleOccurrence(
 
   const nextStatus = row.status;
 
-  db.exec('BEGIN');
-  try {
-    db.prepare(
-      `UPDATE schedule_occurrences
-       SET start_at = ?, end_at = ?, status = ?, is_modified = 1,
-           title_override = COALESCE(?, title_override)
-       WHERE id = ?`
-    ).run(startAt, endAt, nextStatus, titleOverride || null, occurrenceId);
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        `UPDATE schedule_occurrences
+         SET start_at = ?, end_at = ?, status = ?, is_modified = 1,
+             title_override = COALESCE(?, title_override)
+         WHERE id = ?`
+      )
+      .run(startAt, endAt, nextStatus, titleOverride || null, occurrenceId);
 
     // BR-15: Cancel old pending jobs and recreate updated ones
-    db.prepare(
-      `UPDATE notification_jobs SET status = 'SKIPPED' WHERE occurrence_id = ? AND status IN ('PENDING', 'RETRY')`
-    ).run(occurrenceId);
+    await tx
+      .prepare(
+        `UPDATE notification_jobs SET status = 'SKIPPED' WHERE occurrence_id = ? AND status IN ('PENDING', 'RETRY')`
+      )
+      .run(occurrenceId);
 
-    const reminders = db
+    const reminders = await tx
       .prepare('SELECT id, minutes_before, is_enabled FROM reminders WHERE schedule_id = ?')
-      .all(row.sched_id) as Array<{ id: string; minutes_before: number; is_enabled: number }>;
+      .all<{ id: string; minutes_before: number; is_enabled: number }>(row.sched_id);
 
-    createJobsForOccurrence(occurrenceId, startAt, reminders);
-    db.exec('COMMIT');
-    bumpUserSync(userId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+    await createJobsForOccurrence(occurrenceId, startAt, reminders);
+  });
+  bumpUserSync(userId);
 
   return db.prepare('SELECT * FROM schedule_occurrences WHERE id = ?').get(occurrenceId);
 }
 
-export function softDeleteSchedule(userId: string, scheduleId: string): void {
+export async function softDeleteSchedule(userId: string, scheduleId: string): Promise<void> {
   const db = getDb();
-  const existing = db
+  const existing = await db
     .prepare('SELECT id FROM schedules WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
     .get(scheduleId, userId);
   if (!existing) {
@@ -468,30 +459,27 @@ export function softDeleteSchedule(userId: string, scheduleId: string): void {
   }
 
   const nowIso = new Date().toISOString();
-  db.exec('BEGIN');
-  try {
-    db.prepare('UPDATE schedules SET deleted_at = ?, updated_at = ? WHERE id = ?').run(nowIso, nowIso, scheduleId);
+  await withTransaction(async (tx) => {
+    await tx.prepare('UPDATE schedules SET deleted_at = ?, updated_at = ? WHERE id = ?').run(nowIso, nowIso, scheduleId);
     // BR-16: Cancel unsent jobs
-    db.prepare(
-      `UPDATE notification_jobs SET status = 'SKIPPED'
-       WHERE occurrence_id IN (SELECT id FROM schedule_occurrences WHERE schedule_id = ?)
-         AND status IN ('PENDING', 'RETRY')`
-    ).run(scheduleId);
-    db.exec('COMMIT');
-    bumpUserSync(userId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+    await tx
+      .prepare(
+        `UPDATE notification_jobs SET status = 'SKIPPED'
+         WHERE occurrence_id IN (SELECT id FROM schedule_occurrences WHERE schedule_id = ?)
+           AND status IN ('PENDING', 'RETRY')`
+      )
+      .run(scheduleId);
+  });
+  bumpUserSync(userId);
 }
 
-export function updateScheduleReminders(
+export async function updateScheduleReminders(
   userId: string,
   scheduleId: string,
   remindersInput: Array<{ minutesBefore: number; channel: NotificationChannel; isEnabled?: boolean }>
-): void {
+): Promise<void> {
   const db = getDb();
-  const schedule = db
+  const schedule = await db
     .prepare('SELECT id FROM schedules WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
     .get(scheduleId, userId);
   if (!schedule) {
@@ -504,58 +492,54 @@ export function updateScheduleReminders(
       ? remindersInput
       : [{ minutesBefore: 10, channel: 'IN_APP' as NotificationChannel, isEnabled: true }];
 
-  db.exec('BEGIN');
-  try {
-    db.prepare(
-      `UPDATE notification_jobs SET status = 'SKIPPED'
-       WHERE occurrence_id IN (SELECT id FROM schedule_occurrences WHERE schedule_id = ?)
-         AND status IN ('PENDING', 'RETRY')`
-    ).run(scheduleId);
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        `UPDATE notification_jobs SET status = 'SKIPPED'
+         WHERE occurrence_id IN (SELECT id FROM schedule_occurrences WHERE schedule_id = ?)
+           AND status IN ('PENDING', 'RETRY')`
+      )
+      .run(scheduleId);
 
-    db.prepare('DELETE FROM reminders WHERE schedule_id = ?').run(scheduleId);
+    await tx.prepare('DELETE FROM reminders WHERE schedule_id = ?').run(scheduleId);
 
-    const insertRem = db.prepare(
+    const insertRem = tx.prepare(
       'INSERT INTO reminders (id, schedule_id, minutes_before, channel, is_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)'
     );
     const reminderRows: Array<{ id: string; minutes_before: number; is_enabled: number }> = [];
     for (const r of list) {
       const remId = newId();
       const enabled = r.isEnabled === false ? 0 : 1;
-      insertRem.run(remId, scheduleId, Math.max(0, r.minutesBefore), r.channel, enabled, nowIso);
+      await insertRem.run(remId, scheduleId, Math.max(0, r.minutesBefore), r.channel, enabled, nowIso);
       reminderRows.push({ id: remId, minutes_before: Math.max(0, r.minutesBefore), is_enabled: enabled });
     }
 
-    const activeOccs = db
+    const activeOccs = await tx
       .prepare(
         `SELECT id, start_at FROM schedule_occurrences
          WHERE schedule_id = ? AND status NOT IN ('COMPLETED', 'CANCELLED')`
       )
-      .all(scheduleId) as Array<{ id: string; start_at: string }>;
+      .all<{ id: string; start_at: string }>(scheduleId);
 
     for (const occ of activeOccs) {
-      createJobsForOccurrence(occ.id, occ.start_at, reminderRows);
+      await createJobsForOccurrence(occ.id, occ.start_at, reminderRows);
     }
-
-    db.exec('COMMIT');
-    bumpUserSync(userId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
+  bumpUserSync(userId);
 }
 
-export function syncChannelRemindersForUpcomingSchedules(
+export async function syncChannelRemindersForUpcomingSchedules(
   userId: string,
   channel: NotificationChannel
-): void {
+): Promise<void> {
   const db = getDb();
   const nowIso = new Date().toISOString();
-  const userSettings = db
+  const userSettings = await db
     .prepare('SELECT default_reminder FROM user_settings WHERE user_id = ?')
-    .get(userId) as { default_reminder?: number } | undefined;
+    .get<{ default_reminder?: number }>(userId);
   const fallbackMinutes = typeof userSettings?.default_reminder === 'number' ? userSettings.default_reminder : 10;
 
-  const upcomingSchedules = db
+  const upcomingSchedules = await db
     .prepare(
       `SELECT DISTINCT s.id as schedule_id
        FROM schedules s
@@ -565,33 +549,35 @@ export function syncChannelRemindersForUpcomingSchedules(
          AND o.status NOT IN ('COMPLETED', 'CANCELLED')
          AND o.start_at >= ?`
     )
-    .all(userId, nowIso) as Array<{ schedule_id: string }>;
+    .all<{ schedule_id: string }>(userId, nowIso);
 
   for (const { schedule_id } of upcomingSchedules) {
-    const existingForChannel = db
+    const existingForChannel = await db
       .prepare('SELECT id FROM reminders WHERE schedule_id = ? AND channel = ?')
       .get(schedule_id, channel);
     if (existingForChannel) continue;
 
-    const firstRem = db
+    const firstRem = await db
       .prepare('SELECT minutes_before FROM reminders WHERE schedule_id = ? ORDER BY minutes_before ASC LIMIT 1')
-      .get(schedule_id) as { minutes_before: number } | undefined;
+      .get<{ minutes_before: number }>(schedule_id);
     const minutesBefore = firstRem ? firstRem.minutes_before : fallbackMinutes;
 
     const remId = newId();
-    db.prepare(
-      'INSERT INTO reminders (id, schedule_id, minutes_before, channel, is_enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)'
-    ).run(remId, schedule_id, Math.max(0, minutesBefore), channel, nowIso);
+    await db
+      .prepare(
+        'INSERT INTO reminders (id, schedule_id, minutes_before, channel, is_enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)'
+      )
+      .run(remId, schedule_id, Math.max(0, minutesBefore), channel, nowIso);
 
-    const activeOccs = db
+    const activeOccs = await db
       .prepare(
         `SELECT id, start_at FROM schedule_occurrences
          WHERE schedule_id = ? AND status NOT IN ('COMPLETED', 'CANCELLED') AND start_at >= ?`
       )
-      .all(schedule_id, nowIso) as Array<{ id: string; start_at: string }>;
+      .all<{ id: string; start_at: string }>(schedule_id, nowIso);
 
     for (const occ of activeOccs) {
-      createJobsForOccurrence(occ.id, occ.start_at, [
+      await createJobsForOccurrence(occ.id, occ.start_at, [
         { id: remId, minutes_before: Math.max(0, minutesBefore), is_enabled: 1 },
       ]);
     }

@@ -19,6 +19,8 @@ export const env = {
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || 'dailyflow-dev-refresh-secret-change-in-production',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   dbPath: path.resolve(process.cwd(), process.env.DB_PATH || './data/dailyflow.sqlite'),
+  tursoDatabaseUrl: (process.env.TURSO_DATABASE_URL || '').trim(),
+  tursoAuthToken: (process.env.TURSO_AUTH_TOKEN || '').trim(),
 
   // Telegram Bot API
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',

@@ -222,23 +222,23 @@ export async function syncCompletedActionToTelegram(params: {
   }> = [];
 
   if (params.occurrenceId) {
-    rows = db
+    rows = await db
       .prepare(
         `SELECT title, message, external_chat_id, external_message_id, external_is_photo, habit_id
          FROM notifications
          WHERE occurrence_id = ? AND channel = 'TELEGRAM'
            AND external_chat_id IS NOT NULL AND external_message_id IS NOT NULL`
       )
-      .all(params.occurrenceId) as typeof rows;
+      .all<typeof rows[number]>(params.occurrenceId);
   } else if (params.habitId && params.logDate) {
-    rows = db
+    rows = await db
       .prepare(
         `SELECT title, message, external_chat_id, external_message_id, external_is_photo, habit_id
          FROM notifications
          WHERE habit_id = ? AND action_log_date = ? AND channel = 'TELEGRAM'
            AND external_chat_id IS NOT NULL AND external_message_id IS NOT NULL`
       )
-      .all(params.habitId, params.logDate) as typeof rows;
+      .all<typeof rows[number]>(params.habitId, params.logDate);
   }
 
   for (const r of rows) {
@@ -355,45 +355,47 @@ export async function sendZaloMessage(zaloUserId: string, text: string): Promise
   }
 }
 
-function recordSentChannelNotification(
+async function recordSentChannelNotification(
   payload: DispatchPayload,
   extra?: { telegramChatId?: string; telegramMessageId?: number; isPhoto?: boolean }
 ) {
   const db = getDb();
   const nowIso = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO notifications (
-       id, user_id, occurrence_id, habit_id, action_log_date, job_id,
-       title, message, channel, status, is_read,
-       external_chat_id, external_message_id, external_is_photo, action_expires_at, sent_at, created_at
-     )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', 0, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    newId(),
-    payload.userId,
-    payload.occurrenceId || null,
-    payload.habitId || null,
-    payload.actionLogDate || null,
-    payload.jobId || null,
-    payload.title,
-    payload.message,
-    payload.channel,
-    extra?.telegramChatId || null,
-    extra?.telegramMessageId ?? null,
-    extra?.isPhoto ? 1 : 0,
-    payload.actionExpiresAt || null,
-    nowIso,
-    nowIso
-  );
+  await db
+    .prepare(
+      `INSERT INTO notifications (
+         id, user_id, occurrence_id, habit_id, action_log_date, job_id,
+         title, message, channel, status, is_read,
+         external_chat_id, external_message_id, external_is_photo, action_expires_at, sent_at, created_at
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', 0, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      payload.userId,
+      payload.occurrenceId || null,
+      payload.habitId || null,
+      payload.actionLogDate || null,
+      payload.jobId || null,
+      payload.title,
+      payload.message,
+      payload.channel,
+      extra?.telegramChatId || null,
+      extra?.telegramMessageId ?? null,
+      extra?.isPhoto ? 1 : 0,
+      payload.actionExpiresAt || null,
+      nowIso,
+      nowIso
+    );
 }
 
 export async function dispatchNotification(payload: DispatchPayload): Promise<DispatchResult> {
   const db = getDb();
 
   // Check global channel setting
-  const sysRow = db
+  const sysRow = await db
     .prepare("SELECT setting_value FROM system_settings WHERE setting_key = 'enabled_channels'")
-    .get() as { setting_value: string } | undefined;
+    .get<{ setting_value: string }>();
   if (sysRow) {
     const enabledMap = JSON.parse(sysRow.setting_value) as Record<string, boolean>;
     if (enabledMap[payload.channel] === false) {
@@ -402,14 +404,14 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
   }
 
   if (payload.channel === 'IN_APP') {
-    recordSentChannelNotification(payload);
+    await recordSentChannelNotification(payload);
     return { success: true };
   }
 
   if (payload.channel === 'TELEGRAM') {
-    const integ = db
+    const integ = await db
       .prepare("SELECT external_chat_id, status FROM user_integrations WHERE user_id = ? AND provider = 'TELEGRAM'")
-      .get(payload.userId) as { external_chat_id: string | null; status: string } | undefined;
+      .get<{ external_chat_id: string | null; status: string }>(payload.userId);
 
     if (!integ || integ.status !== 'CONNECTED' || !integ.external_chat_id) {
       return { success: false, transientError: false, error: 'Người dùng chưa liên kết Telegram.' };
@@ -418,7 +420,7 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
     let chartBuffer = payload.chartPng;
     if (chartBuffer === undefined) {
       try {
-        chartBuffer = renderOverviewChart({
+        chartBuffer = await renderOverviewChart({
           userId: payload.userId,
           headline: payload.title,
           subtitle: payload.message,
@@ -440,7 +442,7 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
       }
     );
     if (res.success) {
-      recordSentChannelNotification(payload, {
+      await recordSentChannelNotification(payload, {
         telegramChatId: res.telegramChatId,
         telegramMessageId: res.telegramMessageId,
         isPhoto: res.isPhoto,
@@ -450,9 +452,9 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
   }
 
   if (payload.channel === 'MESSENGER') {
-    const integ = db
+    const integ = await db
       .prepare("SELECT external_user_id, external_chat_id, status FROM user_integrations WHERE user_id = ? AND provider = 'MESSENGER'")
-      .get(payload.userId) as { external_user_id: string; external_chat_id: string | null; status: string } | undefined;
+      .get<{ external_user_id: string; external_chat_id: string | null; status: string }>(payload.userId);
 
     if (!integ || integ.status !== 'CONNECTED') {
       return { success: false, transientError: false, error: 'Người dùng chưa liên kết Messenger.' };
@@ -465,7 +467,7 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
       { occurrenceId: payload.occurrenceId, actionCallbackData: payload.actionCallbackData }
     );
     if (res.success) {
-      recordSentChannelNotification(payload, {
+      await recordSentChannelNotification(payload, {
         telegramChatId: res.telegramChatId,
         telegramMessageId: res.telegramMessageId,
       });
@@ -474,9 +476,9 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
   }
 
   if (payload.channel === 'ZALO') {
-    const integ = db
+    const integ = await db
       .prepare("SELECT external_user_id, external_chat_id, status FROM user_integrations WHERE user_id = ? AND provider = 'ZALO'")
-      .get(payload.userId) as { external_user_id: string; external_chat_id: string | null; status: string } | undefined;
+      .get<{ external_user_id: string; external_chat_id: string | null; status: string }>(payload.userId);
 
     if (!integ || integ.status !== 'CONNECTED') {
       return { success: false, transientError: false, error: 'Người dùng chưa liên kết Zalo.' };
@@ -489,7 +491,7 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
         : `${payload.title}\n\n${payload.message}`;
     const res = await sendZaloMessage(zaloUid, zaloText);
     if (res.success) {
-      recordSentChannelNotification(payload, {
+      await recordSentChannelNotification(payload, {
         telegramChatId: res.telegramChatId,
         telegramMessageId: res.telegramMessageId,
       });
@@ -498,15 +500,15 @@ export async function dispatchNotification(payload: DispatchPayload): Promise<Di
   }
 
   if (payload.channel === 'WEB_PUSH') {
-    const subs = db
+    const subs = await db
       .prepare('SELECT id, endpoint FROM push_subscriptions WHERE user_id = ? AND is_active = 1')
-      .all(payload.userId) as Array<{ id: string; endpoint: string }>;
+      .all<{ id: string; endpoint: string }>(payload.userId);
 
     if (subs.length === 0) {
       return { success: false, transientError: false, error: 'Chưa đăng ký thiết bị nhận Web Push.' };
     }
 
-    recordSentChannelNotification(payload);
+    await recordSentChannelNotification(payload);
     return { success: true };
   }
 

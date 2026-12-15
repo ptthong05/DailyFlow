@@ -2,12 +2,12 @@ import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../db/database.js';
 import { newId } from '../utils/crypto.js';
 
-export function notifyAllAdmins(params: { title: string; message: string }): void {
+export async function notifyAllAdmins(params: { title: string; message: string }): Promise<void> {
   try {
     const db = getDb();
-    const admins = db
+    const admins = await db
       .prepare("SELECT id FROM profiles WHERE role = 'ADMIN' AND status = 'ACTIVE'")
-      .all() as Array<{ id: string }>;
+      .all<{ id: string }>();
     if (admins.length === 0) return;
 
     const nowIso = new Date().toISOString();
@@ -15,9 +15,7 @@ export function notifyAllAdmins(params: { title: string; message: string }): voi
       `INSERT INTO notifications (id, user_id, title, message, channel, status, is_read, sent_at, created_at)
        VALUES (?, ?, ?, ?, 'IN_APP', 'SENT', 0, ?, ?)`
     );
-    for (const admin of admins) {
-      stmt.run(newId(), admin.id, params.title, params.message, nowIso, nowIso);
-    }
+    await Promise.all(admins.map((admin) => stmt.run(newId(), admin.id, params.title, params.message, nowIso, nowIso)));
   } catch {
     // Never fail user requests if admin notification write hits a transient issue
   }
@@ -130,7 +128,7 @@ export function adminActivityNotifier(req: Request, res: Response, next: NextFun
     const desc = describeUserMutation(method, req.path);
     if (!desc) return;
 
-    notifyAllAdmins({
+    void notifyAllAdmins({
       title: desc.title,
       message: `${req.user.full_name} (${req.user.email}) ${desc.verb}.`,
     });

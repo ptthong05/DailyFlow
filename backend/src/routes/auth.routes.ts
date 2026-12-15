@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { getDb } from '../db/database.js';
+import { getDb, withTransaction } from '../db/database.js';
 import { seedDefaultCategoriesForUser } from '../db/seed.js';
 import { authenticate } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -42,7 +42,7 @@ const loginSchema = z.object({
   password: z.string().min(1, 'Vui lòng nhập mật khẩu'),
 });
 
-function issueTokens(profile: Pick<ProfileRow, 'id' | 'role'>) {
+async function issueTokens(profile: Pick<ProfileRow, 'id' | 'role'>) {
   const accessToken = jwt.sign({ sub: profile.id, role: profile.role }, env.jwtSecret, {
     expiresIn: '2h',
   });
@@ -51,9 +51,9 @@ function issueTokens(profile: Pick<ProfileRow, 'id' | 'role'>) {
   });
   const db = getDb();
   const expiresAt = new Date(Date.now() + 7 * 86400_000).toISOString();
-  db.prepare(
-    'INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(newId(), profile.id, hashToken(refreshToken), expiresAt, new Date().toISOString());
+  await db
+    .prepare('INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(newId(), profile.id, hashToken(refreshToken), expiresAt, new Date().toISOString());
 
   return { accessToken, refreshToken };
 }
@@ -70,9 +70,13 @@ function throwDeletedAccountError(): never {
   );
 }
 
-router.get('/auth/google-config', (_req, res) => {
-  const { googleClientId } = getMailConfig();
-  res.json({ clientId: googleClientId || null });
+router.get('/auth/google-config', async (_req, res, next) => {
+  try {
+    const { googleClientId } = await getMailConfig();
+    res.json({ clientId: googleClientId || null });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post('/auth/send-register-code', async (req, res, next) => {
@@ -86,9 +90,9 @@ router.post('/auth/send-register-code', async (req, res, next) => {
     const normalizedEmail = email.trim().toLowerCase();
     const db = getDb();
 
-    const existing = db
+    const existing = await db
       .prepare('SELECT id, status, deleted_at FROM profiles WHERE email = ?')
-      .get(normalizedEmail) as { id: string; status: string; deleted_at?: string | null } | undefined;
+      .get<{ id: string; status: string; deleted_at?: string | null }>(normalizedEmail);
     if (existing) {
       if (existing.status === 'LOCKED' && existing.deleted_at) {
         throwDeletedAccountError();
@@ -97,7 +101,7 @@ router.post('/auth/send-register-code', async (req, res, next) => {
     }
 
     // Burst rate-limit: allow 5 consecutive code sends; on the 6th send require waiting 30s
-    const recentRows = db
+    const recentRows = await db
       .prepare(
         `SELECT created_at
          FROM email_verification_codes
@@ -105,7 +109,7 @@ router.post('/auth/send-register-code', async (req, res, next) => {
          ORDER BY created_at DESC
          LIMIT 10`
       )
-      .all(normalizedEmail) as Array<{ created_at: string }>;
+      .all<{ created_at: string }>(normalizedEmail);
 
     const nowMs = Date.now();
     if (recentRows.length > 0) {
@@ -137,16 +141,20 @@ router.post('/auth/send-register-code', async (req, res, next) => {
     const nowIso = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 1 * 60_000).toISOString();
 
-    db.prepare(
-      `UPDATE email_verification_codes
-       SET used_at = ?
-       WHERE email = ? AND purpose = 'REGISTER' AND used_at IS NULL`
-    ).run(nowIso, normalizedEmail);
+    await db
+      .prepare(
+        `UPDATE email_verification_codes
+         SET used_at = ?
+         WHERE email = ? AND purpose = 'REGISTER' AND used_at IS NULL`
+      )
+      .run(nowIso, normalizedEmail);
 
-    db.prepare(
-      `INSERT INTO email_verification_codes (id, email, purpose, code_hash, expires_at, created_at)
-       VALUES (?, ?, 'REGISTER', ?, ?, ?)`
-    ).run(newId(), normalizedEmail, hashToken(code), expiresAt, nowIso);
+    await db
+      .prepare(
+        `INSERT INTO email_verification_codes (id, email, purpose, code_hash, expires_at, created_at)
+         VALUES (?, ?, 'REGISTER', ?, ?, ?)`
+      )
+      .run(newId(), normalizedEmail, hashToken(code), expiresAt, nowIso);
 
     const mailRes = await sendRegisterVerificationEmail({
       to: normalizedEmail,
@@ -174,7 +182,7 @@ router.post('/auth/send-register-code', async (req, res, next) => {
   }
 });
 
-router.post('/auth/register', (req, res, next) => {
+router.post('/auth/register', async (req, res, next) => {
   try {
     const body = registerSchema.parse(req.body);
     if (body.role && body.role.toUpperCase() === 'ADMIN') {
@@ -186,9 +194,9 @@ router.post('/auth/register', (req, res, next) => {
 
     const normalizedEmail = body.email.trim().toLowerCase();
     const db = getDb();
-    const existing = db
+    const existing = await db
       .prepare('SELECT id, status, deleted_at FROM profiles WHERE email = ?')
-      .get(normalizedEmail) as { id: string; status: string; deleted_at?: string | null } | undefined;
+      .get<{ id: string; status: string; deleted_at?: string | null }>(normalizedEmail);
     if (existing) {
       if (existing.status === 'LOCKED' && existing.deleted_at) {
         throwDeletedAccountError();
@@ -196,16 +204,14 @@ router.post('/auth/register', (req, res, next) => {
       throw new AppError('Email đã được đăng ký.', 409);
     }
 
-    const codeRow = db
+    const codeRow = await db
       .prepare(
         `SELECT id, expires_at
          FROM email_verification_codes
          WHERE email = ? AND purpose = 'REGISTER' AND code_hash = ? AND used_at IS NULL
          ORDER BY created_at DESC LIMIT 1`
       )
-      .get(normalizedEmail, hashToken(body.verification_code.trim())) as
-      | { id: string; expires_at: string }
-      | undefined;
+      .get<{ id: string; expires_at: string }>(normalizedEmail, hashToken(body.verification_code.trim()));
 
     if (!codeRow || new Date(codeRow.expires_at) < new Date()) {
       throw new AppError('Mã xác nhận email không đúng hoặc đã hết hạn.', 400);
@@ -215,28 +221,29 @@ router.post('/auth/register', (req, res, next) => {
     const nowIso = new Date().toISOString();
     const hash = bcrypt.hashSync(body.password, 10);
 
-    db.exec('BEGIN');
-    try {
-      db.prepare('UPDATE email_verification_codes SET used_at = ? WHERE id = ?').run(nowIso, codeRow.id);
+    await withTransaction(async (tx) => {
+      await tx.prepare('UPDATE email_verification_codes SET used_at = ? WHERE id = ?').run(nowIso, codeRow.id);
 
-      db.prepare(
-        `INSERT INTO profiles (id, email, password_hash, full_name, role, status, email_verified, needs_password_setup, auth_provider, has_password, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'USER', 'ACTIVE', 1, 0, 'LOCAL', 1, ?, ?)`
-      ).run(userId, normalizedEmail, hash, body.full_name.trim(), nowIso, nowIso);
+      await tx
+        .prepare(
+          `INSERT INTO profiles (id, email, password_hash, full_name, role, status, email_verified, needs_password_setup, auth_provider, has_password, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'USER', 'ACTIVE', 1, 0, 'LOCAL', 1, ?, ?)`
+        )
+        .run(userId, normalizedEmail, hash, body.full_name.trim(), nowIso, nowIso);
 
-      db.prepare('INSERT INTO user_settings (user_id) VALUES (?)').run(userId);
-      seedDefaultCategoriesForUser(userId);
+      await tx.prepare('INSERT INTO user_settings (user_id) VALUES (?)').run(userId);
+      await seedDefaultCategoriesForUser(userId);
 
       // Notify all active ADMIN accounts about the new registered user
-      const admins = db
+      const admins = await tx
         .prepare("SELECT id FROM profiles WHERE role = 'ADMIN' AND status = 'ACTIVE'")
-        .all() as Array<{ id: string }>;
-      const insertAdminNotif = db.prepare(
+        .all<{ id: string }>();
+      const insertAdminNotif = tx.prepare(
         `INSERT INTO notifications (id, user_id, title, message, channel, status, is_read, sent_at, created_at)
          VALUES (?, ?, ?, ?, 'IN_APP', 'SENT', 0, ?, ?)`
       );
       for (const admin of admins) {
-        insertAdminNotif.run(
+        await insertAdminNotif.run(
           newId(),
           admin.id,
           'Người dùng mới đăng ký',
@@ -245,14 +252,9 @@ router.post('/auth/register', (req, res, next) => {
           nowIso
         );
       }
+    });
 
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
-
-    const tokens = issueTokens({ id: userId, role: 'USER' });
+    const tokens = await issueTokens({ id: userId, role: 'USER' });
     res.status(201).json({
       message: 'Đăng ký tài khoản thành công.',
       user: {
@@ -286,7 +288,7 @@ router.post('/auth/google', async (req, res, next) => {
       throw new AppError('Thiếu mã xác thực Google.', 400);
     }
 
-    const { googleClientId } = getMailConfig();
+    const { googleClientId } = await getMailConfig();
     let email = '';
     let name = '';
     let picture: string | null = null;
@@ -350,7 +352,7 @@ router.post('/auth/google', async (req, res, next) => {
     }
 
     const db = getDb();
-    let profile = db.prepare('SELECT * FROM profiles WHERE email = ?').get(email) as ProfileRow | undefined;
+    let profile = await db.prepare('SELECT * FROM profiles WHERE email = ?').get<ProfileRow>(email);
 
     if (profile && profile.status === 'LOCKED') {
       if (profile.deleted_at) {
@@ -368,25 +370,26 @@ router.post('/auth/google', async (req, res, next) => {
       const displayName = (name || email.split('@')[0] || 'Người dùng Google').slice(0, 100);
       const randomPassHash = bcrypt.hashSync(newId() + newId(), 10);
 
-      db.exec('BEGIN');
-      try {
-        db.prepare(
-          `INSERT INTO profiles (id, email, password_hash, full_name, avatar_url, role, status, email_verified, needs_password_setup, auth_provider, has_password, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 1, 0, 'GOOGLE', 0, ?, ?)`
-        ).run(userId, email, randomPassHash, displayName, picture, nowIso, nowIso);
+      await withTransaction(async (tx) => {
+        await tx
+          .prepare(
+            `INSERT INTO profiles (id, email, password_hash, full_name, avatar_url, role, status, email_verified, needs_password_setup, auth_provider, has_password, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 1, 0, 'GOOGLE', 0, ?, ?)`
+          )
+          .run(userId, email, randomPassHash, displayName, picture, nowIso, nowIso);
 
-        db.prepare('INSERT INTO user_settings (user_id) VALUES (?)').run(userId);
-        seedDefaultCategoriesForUser(userId);
+        await tx.prepare('INSERT INTO user_settings (user_id) VALUES (?)').run(userId);
+        await seedDefaultCategoriesForUser(userId);
 
-        const admins = db
+        const admins = await tx
           .prepare("SELECT id FROM profiles WHERE role = 'ADMIN' AND status = 'ACTIVE'")
-          .all() as Array<{ id: string }>;
-        const insertAdminNotif = db.prepare(
+          .all<{ id: string }>();
+        const insertAdminNotif = tx.prepare(
           `INSERT INTO notifications (id, user_id, title, message, channel, status, is_read, sent_at, created_at)
            VALUES (?, ?, ?, ?, 'IN_APP', 'SENT', 0, ?, ?)`
         );
         for (const admin of admins) {
-          insertAdminNotif.run(
+          await insertAdminNotif.run(
             newId(),
             admin.id,
             'Người dùng mới đăng ký',
@@ -395,21 +398,16 @@ router.post('/auth/google', async (req, res, next) => {
             nowIso
           );
         }
+      });
 
-        db.exec('COMMIT');
-      } catch (e) {
-        db.exec('ROLLBACK');
-        throw e;
-      }
-
-      profile = db.prepare('SELECT * FROM profiles WHERE id = ?').get(userId) as unknown as ProfileRow;
+      profile = (await db.prepare('SELECT * FROM profiles WHERE id = ?').get<ProfileRow>(userId))!;
     }
 
     if (profile.needs_password_setup) {
-      db.prepare('UPDATE profiles SET needs_password_setup = 0 WHERE id = ?').run(profile.id);
+      await db.prepare('UPDATE profiles SET needs_password_setup = 0 WHERE id = ?').run(profile.id);
     }
 
-    const tokens = issueTokens(profile);
+    const tokens = await issueTokens(profile);
     res.json({
       user: {
         id: profile.id,
@@ -429,7 +427,7 @@ router.post('/auth/google', async (req, res, next) => {
   }
 });
 
-router.post('/auth/setup-password', authenticate, (req, res, next) => {
+router.post('/auth/setup-password', authenticate, async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -443,23 +441,23 @@ router.post('/auth/setup-password', authenticate, (req, res, next) => {
     }
 
     const db = getDb();
-    const existingProfile = db.prepare('SELECT has_password FROM profiles WHERE id = ?').get(req.user!.id) as
-      | { has_password?: number }
-      | undefined;
+    const existingProfile = await db
+      .prepare('SELECT has_password FROM profiles WHERE id = ?')
+      .get<{ has_password?: number }>(req.user!.id);
     if (existingProfile?.has_password === 1) {
       throw new AppError('Tài khoản đã có mật khẩu. Vui lòng dùng chức năng Đổi mật khẩu.', 400);
     }
 
     const nowIso = new Date().toISOString();
-    db.prepare(
-      'UPDATE profiles SET password_hash = ?, has_password = 1, needs_password_setup = 0, updated_at = ? WHERE id = ?'
-    ).run(bcrypt.hashSync(body.password, 10), nowIso, req.user!.id);
+    await db
+      .prepare('UPDATE profiles SET password_hash = ?, has_password = 1, needs_password_setup = 0, updated_at = ? WHERE id = ?')
+      .run(bcrypt.hashSync(body.password, 10), nowIso, req.user!.id);
 
-    const updated = db
+    const updated = (await db
       .prepare(
         'SELECT id, email, full_name, avatar_url, role, status, needs_password_setup, auth_provider, has_password, created_at, updated_at FROM profiles WHERE id = ?'
       )
-      .get(req.user!.id) as unknown as ProfileRow;
+      .get<ProfileRow>(req.user!.id))!;
 
     res.json({
       message: 'Tạo mật khẩu thành công!',
@@ -480,13 +478,13 @@ router.post('/auth/setup-password', authenticate, (req, res, next) => {
   }
 });
 
-router.post('/auth/login', (req, res, next) => {
+router.post('/auth/login', async (req, res, next) => {
   try {
     const body = loginSchema.parse(req.body);
     const db = getDb();
-    const profile = db
+    const profile = await db
       .prepare('SELECT * FROM profiles WHERE email = ?')
-      .get(body.email.toLowerCase()) as ProfileRow | undefined;
+      .get<ProfileRow>(body.email.toLowerCase());
 
     if (profile && profile.status === 'LOCKED' && profile.deleted_at) {
       throwDeletedAccountError();
@@ -504,10 +502,10 @@ router.post('/auth/login', (req, res, next) => {
     }
 
     if (profile.needs_password_setup) {
-      db.prepare('UPDATE profiles SET needs_password_setup = 0 WHERE id = ?').run(profile.id);
+      await db.prepare('UPDATE profiles SET needs_password_setup = 0 WHERE id = ?').run(profile.id);
     }
 
-    const tokens = issueTokens(profile);
+    const tokens = await issueTokens(profile);
     res.json({
       user: {
         id: profile.id,
@@ -527,43 +525,46 @@ router.post('/auth/login', (req, res, next) => {
   }
 });
 
-router.post('/auth/refresh', (req, res, next) => {
+router.post('/auth/refresh', async (req, res, next) => {
   try {
     const refreshToken = z.object({ refreshToken: z.string().min(1) }).parse(req.body).refreshToken;
     const decoded = jwt.verify(refreshToken, env.jwtRefreshSecret) as { sub: string; role: string };
     const db = getDb();
     const tokenHash = hashToken(refreshToken);
 
-    const row = db
+    const row = await db
       .prepare('SELECT * FROM refresh_tokens WHERE token_hash = ? AND revoked_at IS NULL')
-      .get(tokenHash) as { id: string; user_id: string; expires_at: string } | undefined;
+      .get<{ id: string; user_id: string; expires_at: string }>(tokenHash);
 
     if (!row || new Date(row.expires_at) < new Date()) {
       throw new AppError('Refresh token không hợp lệ hoặc đã hết hạn.', 401);
     }
 
-    const profile = db.prepare('SELECT id, role, status FROM profiles WHERE id = ?').get(decoded.sub) as
-      | Pick<ProfileRow, 'id' | 'role' | 'status'>
-      | undefined;
+    const profile = await db
+      .prepare('SELECT id, role, status FROM profiles WHERE id = ?')
+      .get<Pick<ProfileRow, 'id' | 'role' | 'status'>>(decoded.sub);
     if (!profile || profile.status === 'LOCKED') {
       throw new AppError('Tài khoản không khả dụng hoặc đã bị khóa.', 403);
     }
 
-    db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
-    const tokens = issueTokens(profile);
+    await db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
+    const tokens = await issueTokens(profile);
     res.json(tokens);
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/auth/logout', authenticate, (req, res) => {
-  const db = getDb();
-  db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(
-    new Date().toISOString(),
-    req.user!.id
-  );
-  res.json({ message: 'Đã đăng xuất thành công.' });
+router.post('/auth/logout', authenticate, async (req, res, next) => {
+  try {
+    const db = getDb();
+    await db
+      .prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
+      .run(new Date().toISOString(), req.user!.id);
+    res.json({ message: 'Đã đăng xuất thành công.' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post('/auth/forgot-password', async (req, res, next) => {
@@ -571,11 +572,11 @@ router.post('/auth/forgot-password', async (req, res, next) => {
     const { email } = z.object({ email: emailSchema }).parse(req.body);
     const normalizedEmail = email.trim().toLowerCase();
     const db = getDb();
-    const profile = db
+    const profile = await db
       .prepare('SELECT id, full_name, status, deleted_at, locked_reason FROM profiles WHERE email = ?')
-      .get(normalizedEmail) as
-      | { id: string; full_name: string; status: string; deleted_at?: string | null; locked_reason?: string | null }
-      | undefined;
+      .get<{ id: string; full_name: string; status: string; deleted_at?: string | null; locked_reason?: string | null }>(
+        normalizedEmail
+      );
 
     if (!profile) {
       throw new AppError('Email này chưa được đăng ký trong hệ thống.', 404);
@@ -592,7 +593,7 @@ router.post('/auth/forgot-password', async (req, res, next) => {
     }
 
     // Burst rate-limit: allow 5 consecutive reset requests; on the 6th require waiting 60s
-    const recentResetRows = db
+    const recentResetRows = await db
       .prepare(
         `SELECT created_at
          FROM password_reset_tokens
@@ -600,7 +601,7 @@ router.post('/auth/forgot-password', async (req, res, next) => {
          ORDER BY created_at DESC
          LIMIT 10`
       )
-      .all(profile.id) as Array<{ created_at: string }>;
+      .all<{ created_at: string }>(profile.id);
 
     const nowMs = Date.now();
     if (recentResetRows.length > 0) {
@@ -630,9 +631,9 @@ router.post('/auth/forgot-password', async (req, res, next) => {
 
     const resetToken = newId();
     const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
-    db.prepare(
-      'INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(newId(), profile.id, hashToken(resetToken), expiresAt, new Date().toISOString());
+    await db
+      .prepare('INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(newId(), profile.id, hashToken(resetToken), expiresAt, new Date().toISOString());
 
     const primaryFrontendUrl = env.frontendUrl.split(',')[0].trim().replace(/\/+$/, '');
     const resetUrl = `${primaryFrontendUrl}/reset-password?token=${encodeURIComponent(resetToken)}`;
@@ -643,7 +644,7 @@ router.post('/auth/forgot-password', async (req, res, next) => {
     });
 
     if (!mailRes.sent && env.nodeEnv !== 'test') {
-      const cfg = getMailConfig();
+      const cfg = await getMailConfig();
       if (cfg.appPassword || env.nodeEnv === 'production') {
         throw new AppError(
           `Không thể gửi email đặt lại mật khẩu (${mailRes.error || 'Lỗi máy chủ SMTP'}). Vui lòng kiểm tra cấu hình Gmail.`,
@@ -662,7 +663,7 @@ router.post('/auth/forgot-password', async (req, res, next) => {
   }
 });
 
-router.post('/auth/reset-password', (req, res, next) => {
+router.post('/auth/reset-password', async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -677,9 +678,9 @@ router.post('/auth/reset-password', (req, res, next) => {
     }
 
     const db = getDb();
-    const row = db
+    const row = await db
       .prepare('SELECT * FROM password_reset_tokens WHERE token_hash = ? AND used_at IS NULL')
-      .get(hashToken(body.token)) as { id: string; user_id: string; expires_at: string } | undefined;
+      .get<{ id: string; user_id: string; expires_at: string }>(hashToken(body.token));
 
     if (!row || new Date(row.expires_at) < new Date()) {
       throw new AppError('Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.', 400);
@@ -687,19 +688,12 @@ router.post('/auth/reset-password', (req, res, next) => {
 
     const nowIso = new Date().toISOString();
     const hash = bcrypt.hashSync(body.newPassword, 10);
-    db.exec('BEGIN');
-    try {
-      db.prepare('UPDATE profiles SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
-        hash,
-        nowIso,
-        row.user_id
-      );
-      db.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?').run(nowIso, row.id);
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare('UPDATE profiles SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?')
+        .run(hash, nowIso, row.user_id);
+      await tx.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?').run(nowIso, row.id);
+    });
 
     res.json({ message: 'Đặt lại mật khẩu thành công.' });
   } catch (err) {
@@ -707,7 +701,7 @@ router.post('/auth/reset-password', (req, res, next) => {
   }
 });
 
-router.post('/auth/change-password', authenticate, (req, res, next) => {
+router.post('/auth/change-password', authenticate, async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -717,44 +711,46 @@ router.post('/auth/change-password', authenticate, (req, res, next) => {
       .parse(req.body);
 
     const db = getDb();
-    const profile = db.prepare('SELECT password_hash FROM profiles WHERE id = ?').get(req.user!.id) as {
-      password_hash: string;
-    };
+    const profile = (await db
+      .prepare('SELECT password_hash FROM profiles WHERE id = ?')
+      .get<{ password_hash: string }>(req.user!.id))!;
 
     if (!bcrypt.compareSync(body.currentPassword, profile.password_hash)) {
       throw new AppError('Mật khẩu hiện tại không đúng.', 400);
     }
 
-    db.prepare('UPDATE profiles SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?').run(
-      bcrypt.hashSync(body.newPassword, 10),
-      new Date().toISOString(),
-      req.user!.id
-    );
+    await db
+      .prepare('UPDATE profiles SET password_hash = ?, has_password = 1, updated_at = ? WHERE id = ?')
+      .run(bcrypt.hashSync(body.newPassword, 10), new Date().toISOString(), req.user!.id);
     res.json({ message: 'Đổi mật khẩu thành công.' });
   } catch (err) {
     next(err);
   }
 });
 
-router.get('/profile', authenticate, (req, res) => {
-  const db = getDb();
-  const profile = db
-    .prepare(
-      'SELECT id, email, full_name, avatar_url, role, status, needs_password_setup, auth_provider, has_password, created_at, updated_at FROM profiles WHERE id = ?'
-    )
-    .get(req.user!.id) as Record<string, unknown> | undefined;
-  res.json({
-    profile: profile
-      ? {
-          ...profile,
-          needs_password_setup: Boolean(profile.needs_password_setup),
-          has_password: Boolean(profile.has_password ?? 1),
-        }
-      : profile,
-  });
+router.get('/profile', authenticate, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const profile = await db
+      .prepare(
+        'SELECT id, email, full_name, avatar_url, role, status, needs_password_setup, auth_provider, has_password, created_at, updated_at FROM profiles WHERE id = ?'
+      )
+      .get<Record<string, unknown>>(req.user!.id);
+    res.json({
+      profile: profile
+        ? {
+            ...profile,
+            needs_password_setup: Boolean(profile.needs_password_setup),
+            has_password: Boolean(profile.has_password ?? 1),
+          }
+        : profile,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.put('/profile', authenticate, (req, res, next) => {
+router.put('/profile', authenticate, async (req, res, next) => {
   try {
     if ('role' in req.body || 'status' in req.body) {
       throw new AppError('Không được phép tự thay đổi vai trò hoặc trạng thái tài khoản.', 403);
@@ -789,25 +785,27 @@ router.put('/profile', authenticate, (req, res, next) => {
 
     const db = getDb();
     const nowIso = new Date().toISOString();
-    db.prepare(
-      `UPDATE profiles
-       SET full_name = COALESCE(?, full_name),
-           avatar_url = CASE WHEN ? IS NOT NULL THEN ? ELSE avatar_url END,
-           updated_at = ?
-       WHERE id = ?`
-    ).run(
-      body.full_name?.trim() || null,
-      body.avatar_url === undefined ? null : 'SET',
-      body.avatar_url ?? null,
-      nowIso,
-      req.user!.id
-    );
+    await db
+      .prepare(
+        `UPDATE profiles
+         SET full_name = COALESCE(?, full_name),
+             avatar_url = CASE WHEN ? IS NOT NULL THEN ? ELSE avatar_url END,
+             updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        body.full_name?.trim() || null,
+        body.avatar_url === undefined ? null : 'SET',
+        body.avatar_url ?? null,
+        nowIso,
+        req.user!.id
+      );
 
-    const updated = db
+    const updated = await db
       .prepare(
         'SELECT id, email, full_name, avatar_url, role, status, needs_password_setup, auth_provider, has_password, created_at, updated_at FROM profiles WHERE id = ?'
       )
-      .get(req.user!.id) as Record<string, unknown> | undefined;
+      .get<Record<string, unknown>>(req.user!.id);
     res.json({
       profile: updated
         ? {
@@ -822,7 +820,7 @@ router.put('/profile', authenticate, (req, res, next) => {
   }
 });
 
-router.delete('/profile', authenticate, (req, res, next) => {
+router.delete('/profile', authenticate, async (req, res, next) => {
   try {
     if (req.user!.role === 'ADMIN') {
       throw new AppError('Tài khoản ADMIN không thể tự xóa từ giao diện cá nhân.', 403);
@@ -838,51 +836,57 @@ router.delete('/profile', authenticate, (req, res, next) => {
       })
       .parse(req.body ?? {});
 
-    const db = getDb();
     const nowIso = new Date().toISOString();
 
-    // Mark user account LOCKED with deleted_at + user-provided reason so Admin sees LOCKED status & locked_reason
-    db.prepare(
-      `UPDATE profiles
-       SET status = 'LOCKED',
-           locked_reason = ?,
-           locked_at = ?,
-           deleted_at = ?,
-           updated_at = ?
-       WHERE id = ?`
-    ).run(body.reason, nowIso, nowIso, nowIso, req.user!.id);
+    await withTransaction(async (tx) => {
+      // Mark user account LOCKED with deleted_at + user-provided reason so Admin sees LOCKED status & locked_reason
+      await tx
+        .prepare(
+          `UPDATE profiles
+           SET status = 'LOCKED',
+               locked_reason = ?,
+               locked_at = ?,
+               deleted_at = ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(body.reason, nowIso, nowIso, nowIso, req.user!.id);
 
-    // Revoke all refresh tokens & stop pending reminder jobs for deleted account
-    db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(
-      nowIso,
-      req.user!.id
-    );
-    db.prepare(
-      `UPDATE notification_jobs
-       SET status = 'SKIPPED', locked_until = NULL
-       WHERE status IN ('PENDING', 'RETRY')
-         AND occurrence_id IN (
-           SELECT o.id FROM schedule_occurrences o
-           JOIN schedules s ON s.id = o.schedule_id
-           WHERE s.user_id = ?
-         )`
-    ).run(req.user!.id);
+      // Revoke all refresh tokens & stop pending reminder jobs for deleted account
+      await tx
+        .prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
+        .run(nowIso, req.user!.id);
+      await tx
+        .prepare(
+          `UPDATE notification_jobs
+           SET status = 'SKIPPED', locked_until = NULL
+           WHERE status IN ('PENDING', 'RETRY')
+             AND occurrence_id IN (
+               SELECT o.id FROM schedule_occurrences o
+               JOIN schedules s ON s.id = o.schedule_id
+               WHERE s.user_id = ?
+             )`
+        )
+        .run(req.user!.id);
 
-    db.prepare(
-      `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, old_value, new_value, reason, created_at)
-       VALUES (?, ?, 'USER_DELETE_ACCOUNT', 'USER', ?, ?, ?, ?, ?)`
-    ).run(
-      newId(),
-      req.user!.id,
-      req.user!.id,
-      JSON.stringify({ status: 'ACTIVE' }),
-      JSON.stringify({ status: 'LOCKED', locked_reason: body.reason }),
-      body.reason,
-      nowIso
-    );
+      await tx
+        .prepare(
+          `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, old_value, new_value, reason, created_at)
+           VALUES (?, ?, 'USER_DELETE_ACCOUNT', 'USER', ?, ?, ?, ?, ?)`
+        )
+        .run(
+          newId(),
+          req.user!.id,
+          req.user!.id,
+          JSON.stringify({ status: 'ACTIVE' }),
+          JSON.stringify({ status: 'LOCKED', locked_reason: body.reason }),
+          body.reason,
+          nowIso
+        );
+    });
 
     res.locals.skipAdminActivityNotify = true;
-    notifyAllAdmins({
+    await notifyAllAdmins({
       title: 'Người dùng xóa tài khoản',
       message: `${req.user!.full_name} (${req.user!.email}) vừa xóa tài khoản. Lý do: ${body.reason}`,
     });

@@ -1,5 +1,5 @@
 import { env } from './config/env.js';
-import { getDb } from './db/database.js';
+import { initDatabase } from './db/database.js';
 import { seedDatabase } from './db/seed.js';
 import { startScheduler } from './services/schedulerService.js';
 import { startTelegramPolling } from './services/telegramPollingService.js';
@@ -18,14 +18,25 @@ if (env.nodeEnv === 'production') {
   }
 }
 
-// Initialize SQLite database and seed initial data if empty
-getDb();
-seedDatabase();
+async function bootstrap() {
+  // Initialize SQLite / Turso database and seed initial data if empty
+  await initDatabase();
+  await seedDatabase();
+  console.log(
+    env.tursoDatabaseUrl
+      ? '[DailyFlow] Connected to Turso Cloud Database'
+      : `[DailyFlow] Using local SQLite database at ${env.dbPath}`
+  );
 
-const app = createApp();
+  const app = createApp();
+  app.listen(env.port, () => {
+    console.log(`DailyFlow Backend running on http://localhost:${env.port}`);
+    startScheduler();
+    startTelegramPolling();
+  });
+}
 
-app.listen(env.port, () => {
-  console.log(`DailyFlow Backend running on http://localhost:${env.port}`);
-  startScheduler();
-  startTelegramPolling();
+bootstrap().catch((err) => {
+  console.error('[DailyFlow] Fatal startup error:', err);
+  process.exit(1);
 });
