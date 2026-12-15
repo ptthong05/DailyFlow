@@ -1,7 +1,16 @@
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import path from 'node:path';
 
 dotenv.config();
+
+/** Telegram setWebhook secret_token only permits [A-Za-z0-9_-] (1-256 chars), whereas Render generates base64 (+, /, =). */
+function normalizeTelegramWebhookSecret(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const sanitized = trimmed.replace(/\+/g, '-').replace(/\//g, '_').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 256);
+  return sanitized || crypto.createHash('sha256').update(trimmed).digest('base64url');
+}
 
 export const env = {
   port: Number(process.env.PORT || 4000),
@@ -14,7 +23,7 @@ export const env = {
   // Telegram Bot API
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
   telegramBotUsername: (process.env.TELEGRAM_BOT_USERNAME || 'DailyFlowRemind_bot').replace(/^@+/, ''),
-  telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
+  telegramWebhookSecret: normalizeTelegramWebhookSecret(process.env.TELEGRAM_WEBHOOK_SECRET || ''),
   telegramUsePolling: process.env.TELEGRAM_USE_POLLING !== 'false',
 
   // Facebook Messenger Platform API
