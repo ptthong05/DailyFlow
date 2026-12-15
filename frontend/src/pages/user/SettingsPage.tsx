@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import {
   ChevronRight,
   Clock,
-  Copy,
   Download,
   Flame,
   MessageCircle,
@@ -623,26 +622,11 @@ export function SettingsPage() {
                 <X className="h-5 w-5 text-slate-400" />
               </button>
             </div>
-            <ol className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
-              <li>
-                1. Mở <strong>Telegram trên điện thoại</strong>, tìm bot{' '}
-                <strong className="text-violet-700 dark:text-violet-300">@{botUsername}</strong> và bấm <strong>Start</strong>.
-              </li>
-              <li className="flex flex-wrap items-center gap-1.5">
-                <span>2. Gửi mã liên kết này cho bot:</span>
-                <code className="rounded bg-violet-100 px-2 py-0.5 font-extrabold text-violet-700">{linkCode}</code>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(linkCode);
-                    addToast('info', `Đã copy mã ${linkCode}`);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
-                >
-                  <Copy className="h-3 w-3" /> Copy
-                </button>
-              </li>
-            </ol>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Nhấn nút bên dưới để mở{' '}
+              <strong className="text-violet-700 dark:text-violet-300">@{botUsername}</strong> trên Telegram, sau đó
+              bấm <strong>Start</strong> để hoàn tất liên kết tài khoản.
+            </p>
 
             <div className="mt-4 space-y-2">
               <a
